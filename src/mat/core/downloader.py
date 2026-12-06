@@ -494,6 +494,26 @@ class _WinJob:
                 self.handle = 0
 
 
+def _resume_process(proc: subprocess.Popen) -> None:
+    """Resume a process created with ``CREATE_SUSPENDED`` (``NtResumeProcess``; kills it if that fails)."""
+    try:
+        import ctypes
+
+        ntdll = ctypes.WinDLL("ntdll")
+        ntdll.NtResumeProcess.restype = ctypes.c_long
+        ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+        status = ntdll.NtResumeProcess(ctypes.c_void_p(int(proc._handle)))  # type: ignore[attr-defined]
+        if status == 0:
+            return
+        log.error("NtResumeProcess failed: 0x%08x", status & 0xFFFFFFFF)
+    except Exception:  # noqa: BLE001
+        log.exception("could not resume child process")
+    try:
+        proc.kill()  # never leave a frozen child behind
+    except OSError:
+        pass
+
+
 def kill_process_tree(proc: subprocess.Popen) -> None:
     """``taskkill /PID <pid> /T /F`` then ``proc.kill()`` (fallback when no job object)."""
     if proc.poll() is not None:
@@ -526,15 +546,25 @@ class ProcessTree:
     def __init__(self, args: list[str], *, stdout: Any = subprocess.PIPE, stderr: Any = subprocess.STDOUT,
                  cwd: str | os.PathLike[str] | None = None) -> None:
         self.args = args
+        kw = engines.popen_kwargs()
+        suspended = sys.platform == "win32"
+        if suspended:
+            # Start suspended, join the job, then resume: otherwise a fast child (the PyInstaller bootloader
+            # of yt-dlp.exe) can spawn its own child before it is in the job, and that one would survive kill().
+            kw["creationflags"] = kw.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED
         self.proc = subprocess.Popen(
             args,
             stdin=subprocess.DEVNULL,
             stdout=stdout,
             stderr=stderr,
             cwd=cwd,
-            **engines.popen_kwargs(),
+            **kw,
         )
-        self._job = _WinJob.for_process(self.proc)
+        try:
+            self._job = _WinJob.for_process(self.proc)
+        finally:
+            if suspended:
+                _resume_process(self.proc)
         self.killed = False
 
     @property

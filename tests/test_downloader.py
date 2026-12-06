@@ -882,3 +882,20 @@ def test_r2_progress_weights_video_part() -> None:
     tr.on_line("[download] Destination: C:/o/x.f251.webm")
     assert tr.overall(50) == pytest.approx(95.0)
     assert tr.overall(100) == pytest.approx(100.0)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job object")
+def test_process_tree_starts_in_job_and_runs() -> None:
+    """Started suspended, put in the job, then resumed: it must run normally and already be in the job."""
+    import ctypes
+
+    pt = dl.ProcessTree([sys.executable, "-c", "print('ok')"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        in_job = ctypes.c_int(0)
+        assert ctypes.windll.kernel32.IsProcessInJob(ctypes.c_void_p(int(pt.proc._handle)),
+                                                     ctypes.c_void_p(pt._job.handle), ctypes.byref(in_job))
+        assert in_job.value == 1
+        out, _ = pt.proc.communicate(timeout=20)
+        assert out.decode().strip() == "ok" and pt.proc.returncode == 0
+    finally:
+        pt.close()
