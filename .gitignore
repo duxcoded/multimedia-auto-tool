@@ -8,12 +8,7 @@ dist/
 *.log
 !tests/fixtures/*.log
 src/mat/_version.py
-project-docs/qa/*.mp4
-project-docs/qa/*.mkv
-project-docs/qa/*.flac
-project-docs/qa/*.wav
-project-docs/qa/*.mp3
 
-# QA screenshots from real runs show local user paths (kept local)
-project-docs/qa-screens/
-project-docs/qa/*.png
+# internal working notes (kept local)
+project-docs/
+project-specs/
