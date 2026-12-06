@@ -212,8 +212,8 @@ def test_unknown_preset() -> None:
         (HwCaps(h264_nvenc=True, h264_qsv=True), "mp4_h264", "h264_nvenc", ("-cq", "23")),
         (HwCaps(hevc_nvenc=True), "mp4_h265", "hevc_nvenc", ("-cq", "22")),
         (HwCaps(av1_nvenc=True), "av1", "av1_nvenc", ("-cq", "30")),
-        (HwCaps(h264_qsv=True, h264_amf=True), "mkv", "h264_qsv", ("-global_quality", "23")),
-        (HwCaps(hevc_qsv=True), "mp4_h265", "hevc_qsv", ("-global_quality", "22")),
+        (HwCaps(h264_qsv=True, h264_amf=True), "mkv", "h264_qsv", ("-global_quality:v", "23")),
+        (HwCaps(hevc_qsv=True), "mp4_h265", "hevc_qsv", ("-global_quality:v", "22")),
         (HwCaps(h264_amf=True), "mp4_h264", "h264_amf", ("-qp_i", "23")),
         (HwCaps(hevc_amf=True), "mp4_h265", "hevc_amf", ("-qp_p", "22")),
     ],
@@ -447,7 +447,7 @@ def test_r1_av1_amf_args(video_info) -> None:
     assert after(a, "-c:v") == "av1_amf" and after(a, "-qp_i") == "121" and after(a, "-qp_p") == "121"
     assert "-qp_b" not in a
     q = build(video_info, HwCaps(av1_qsv=True), preset="av1")
-    assert after(q, "-global_quality") == "24"
+    assert after(q, "-global_quality:v") == "24"
 
 
 def _audio_src(rate: int, codec: str = "flac") -> cv.FileInfo:
@@ -577,10 +577,126 @@ def test_r1_job_never_detects_hardware(tmp_path: Path, monkeypatch: pytest.Monke
 
     def fake_run(self, ffmpeg, opts, caps):
         captured["caps"] = caps
-        self.output_path.write_bytes(b"x")
+        self.partial_path.write_bytes(b"x")
         return 0, False
 
     monkeypatch.setattr(engines, "find", lambda name: Path(r"C:\e\ffmpeg.exe"))
     monkeypatch.setattr(cv.ConvertJob, "_run_ffmpeg", fake_run)
     job.run()
     assert captured["caps"] is None and job.state == "done"
+
+
+# =============================================================================
+# QA round 1 (m8): write <stem>.mat-part.<ext>, rename on success
+# =============================================================================
+
+
+def test_qa_partial_path_for() -> None:
+    assert cv.partial_path_for(Path(r"C:\o\clip (1).mp4")) == Path(r"C:\o\clip (1).mat-part.mp4")
+    assert cv.partial_path_for(Path(r"C:\o\a.b.m4a")).name == "a.b.mat-part.m4a"
+
+
+@needs_ffmpeg
+def test_qa_convert_writes_partial_then_renames(tmp_path: Path) -> None:
+    src = tmp_path / "clip.mp4"
+    _make_clip(src, seconds=4)
+    out = tmp_path / "o"
+    job = cv.ConvertJob("p", cv.ConvertOptions(src, out, "video", "mp4_h264", resolution="480", hw_accel=False))
+    during: list[list[str]] = []
+    direct = Qt.ConnectionType.DirectConnection
+    job.progress.connect(lambda *a: during.append(sorted(p.name for p in out.iterdir())), direct)
+    res: dict = {}
+    job.finished.connect(lambda p: res.setdefault("ok", p), direct)
+    job.run()
+    assert res["ok"] == str(out / "clip.mp4")
+    mid = [names for names in during if names and names != ["clip.mp4"]]
+    assert mid and all(names == ["clip.mat-part.mp4"] for names in mid)  # final name never seen mid-run
+    assert sorted(p.name for p in out.iterdir()) == ["clip.mp4"]
+    assert cv.probe_file(out / "clip.mp4").has_video
+
+
+def test_qa_commit_when_final_name_got_taken(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, video_info) -> None:
+    job = cv.ConvertJob("t", cv.ConvertOptions(IN, tmp_path, "video", "mp4_h264", hw_accel=False), info=video_info)
+
+    def fake_run(self, ffmpeg, opts, caps):
+        self.partial_path.write_bytes(b"new")
+        self.output_path.write_bytes(b"someone else")  # another program grabbed the name meanwhile
+        return 0, False
+
+    monkeypatch.setattr(engines, "find", lambda name: Path(r"C:\e\ffmpeg.exe"))
+    monkeypatch.setattr(cv.ConvertJob, "_run_ffmpeg", fake_run)
+    got: list[str] = []
+    job.finished.connect(got.append)
+    job.run()
+    assert got == [str(tmp_path / "clip (1).mp4")]
+    assert (tmp_path / "clip.mp4").read_bytes() == b"someone else"
+    assert (tmp_path / "clip (1).mp4").read_bytes() == b"new"
+    assert not list(tmp_path.glob("*.mat-part.*"))
+
+
+def test_qa_failed_convert_removes_partial_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, video_info) -> None:
+    job = cv.ConvertJob("f", cv.ConvertOptions(IN, tmp_path, "video", "mp4_h264", hw_accel=False), info=video_info)
+
+    def fake_run(self, ffmpeg, opts, caps):
+        self.partial_path.write_bytes(b"half")
+        self._emit_log("Conversion failed!")
+        return 1, False
+
+    monkeypatch.setattr(engines, "find", lambda name: Path(r"C:\e\ffmpeg.exe"))
+    monkeypatch.setattr(cv.ConvertJob, "_run_ffmpeg", fake_run)
+    job.run()
+    assert job.state == "failed" and list(tmp_path.iterdir()) == []
+
+
+# =============================================================================
+# QA round 1 (m12): AAC in video presets really gets -b:a (QSV leaked -global_quality to aac)
+# =============================================================================
+
+_HW_CASES = [(f"{c}_{v}", preset) for c, preset in (("h264", "mp4_h264"), ("hevc", "mp4_h265"), ("av1", "av1"))
+             for v in ("nvenc", "qsv", "amf")]
+
+
+@pytest.mark.parametrize(("encoder", "preset"), _HW_CASES)
+def test_qa_hw_args_never_leak_generic_options_to_audio(video_info, encoder, preset) -> None:
+    caps = HwCaps(**{encoder: True})
+    a = build(video_info, caps, preset=preset)
+    generic = {"-global_quality", "-q", "-qscale", "-b", "-maxrate", "-bufsize", "-compression_level"}
+    assert not generic & set(a), a
+    assert after(a, "-c:a") == "aac" and after(a, "-b:a") == "192k"
+
+
+def _qsv_ok() -> bool:
+    ff = engines.find("ffmpeg")
+    if ff is None:
+        return False
+    from mat.core import hwaccel
+
+    return hwaccel.test_encoder(ff, "hevc_qsv", timeout=20)
+
+
+@needs_ffmpeg
+def test_qa_aac_bitrate_with_hw_args(tmp_path: Path) -> None:
+    """Real ffmpeg: AAC 192k stays ~192k next to the HW quality option (QSV when present, else the
+    same generic-option situation reproduced on the CPU)."""
+    ff = engines.find("ffmpeg")
+    src = tmp_path / "s.mkv"
+    subprocess.run(
+        [str(ff), "-hide_banner", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=6",
+         "-f", "lavfi", "-i", "anoisesrc=color=pink:sample_rate=48000:duration=6:amplitude=0.3",
+         "-ac", "2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "flac", "-shortest", str(src)],
+        check=True, capture_output=True, **engines.popen_kwargs(),
+    )
+    caps = HwCaps(hevc_qsv=True) if _qsv_ok() else None
+    info = cv.probe_file(src)
+    out = tmp_path / "o.mp4"
+    args = cv.build_ffmpeg_args(cv.ConvertOptions(src, tmp_path, "video", "mp4_h265", hw_accel=caps is not None),
+                                info, caps, ffmpeg=ff, output_path=out)
+    if caps is None:  # no QSV: put the same scoped option on the CPU encoder to keep the check meaningful
+        i = args.index("-c:a")
+        args[i:i] = ["-global_quality:v", "22"]
+    subprocess.run(args, check=True, capture_output=True, **engines.popen_kwargs())
+    probe = subprocess.run(
+        [str(ff.with_name("ffprobe.exe")), "-v", "error", "-select_streams", "a:0", "-show_entries",
+         "stream=bit_rate", "-of", "csv=p=0", str(out)], capture_output=True, text=True, check=True)
+    assert int(probe.stdout.strip()) > 170_000, probe.stdout

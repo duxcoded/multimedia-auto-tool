@@ -603,7 +603,7 @@ def test_r1_progress_skips_subtitles_and_never_goes_back() -> None:
 
 def test_r1_progress_fragment_fallback() -> None:
     p = dl.parse_progress_line("MAT|123456|NA|1000|NA|downloading|25|100")
-    assert p is not None and p.total is None and p.pct == 25.0
+    assert p is not None and p.total is None and p.pct == 24.0  # fragment 25 in progress = 24 done
     assert (p.fragment_index, p.fragment_count) == (25, 100)
     assert "%(progress.fragment_index)s|%(progress.fragment_count)s" in dl.PROGRESS_TEMPLATE
     old = dl.parse_progress_line("MAT|1|2|NA|NA|downloading")  # 6-field lines still parse
@@ -770,3 +770,103 @@ def test_r2_single_video_error_still_fails(tmp_path: Path, monkeypatch: pytest.M
         rc=1, playlist=False)
     assert job.state == "failed" and job.error_key == errors.PRIVATE_VIDEO and not done
     assert "download.status.partial" not in statuses
+
+
+# =============================================================================
+# QA round 1: F1 progress of fragmented (HLS) downloads, F2 login vs engine outdated
+# =============================================================================
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+class _FakeTree:
+    def __init__(self, data: bytes) -> None:
+        import io
+
+        self.proc = type("P", (), {"stdout": io.BytesIO(data), "returncode": 0})()
+
+    def wait(self, timeout=None) -> int:
+        return 0
+
+    def close(self) -> None:
+        pass
+
+    def kill(self) -> None:
+        pass
+
+
+def _replay(monkeypatch: pytest.MonkeyPatch, text: str) -> tuple[dl.DownloadJob, list[tuple[float, str, str]]]:
+    data = text.encode("utf-8")
+    monkeypatch.setattr(dl, "ProcessTree", lambda args, **kw: _FakeTree(data))
+    job = dl.DownloadJob("q", dl.DownloadOptions(url="https://y/x", mode="video", quality="1080", output_dir=Path("C:/o")))
+    job.PROGRESS_INTERVAL = 0
+    seen: list[tuple[float, str, str]] = []
+    job.progress.connect(lambda pct, speed, eta: seen.append((pct, speed, eta)))
+    assert job._run_ytdlp(["yt-dlp"]) == 0
+    return job, seen
+
+
+def test_qa_f1_hls_progress_real_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real yt-dlp log of dM9oozHmNPc 1080p (HLS video, 42 fragments + webm audio)."""
+    text = (FIXTURES / "ytdlp_hls_1080p_progress.log").read_text("utf-8")
+    lines = text.splitlines()
+    audio_dest = next(i for i, ln in enumerate(lines) if ln.startswith("[download] Destination") and ".f251." in ln)
+    video_lines = sum(1 for ln in lines[:audio_dest] if ln.startswith("MAT|"))
+    job, seen = _replay(monkeypatch, text)
+    pcts = [p for p, _, _ in seen]
+    assert pcts == sorted(pcts), "progress went backwards"
+    assert pcts[0] < 3 and max(pcts[:20]) < 10, pcts[:20]  # no jump to 50 % on the first video lines
+    video = pcts[: video_lines - 1]  # the fragment-0 manifest line is skipped
+    assert max(video[:-2]) < 50 and video[-1] == 50.0  # video = first half; "43/42" + "finished" close it
+    assert len({round(p, 1) for p in video}) >= 8  # moves fragment by fragment (fixture keeps frags 1-6, 41-43)
+    assert pcts[-1] == 100.0
+    assert "B/s" in seen[0][1] and not seen[0][1].startswith("573")  # manifest line's speed not shown
+    assert job.output_paths and job.output_paths[-1].endswith("[dM9oozHmNPc].mp4")
+
+
+def test_qa_f1_parse_rules() -> None:
+    manifest = dl.parse_progress_line("MAT|712|712|573.8|NA|downloading|0|42")
+    assert manifest is not None and manifest.valid is False
+    first = dl.parse_progress_line("MAT|712|59808.0|573.8|NA|downloading|1|42")
+    assert first is not None and first.valid and first.pct == 0.0  # estimate 59 KB ignored
+    wild = dl.parse_progress_line("MAT|1049991|44084670.0|328838|NA|downloading|2|42")
+    assert wild is not None and wild.pct == pytest.approx(100 / 42)
+    done_frags = dl.parse_progress_line("MAT|82312872|82312872|6467302|0|downloading|43|42")
+    assert done_frags is not None and done_frags.pct == 100.0
+    bogus = dl.parse_progress_line("MAT|712|712|NA|NA|downloading")  # plain download, estimate <= downloaded
+    assert bogus is not None and bogus.valid is False
+    plain = dl.parse_progress_line("MAT|1024|4045309|299509|13|downloading|NA|NA")
+    assert plain is not None and plain.valid and plain.pct == pytest.approx(1024 * 100 / 4045309)
+    fin = dl.parse_progress_line("MAT|4045309|4045309|9014088|NA|finished|NA|NA")
+    assert fin is not None and fin.valid and fin.pct == 100.0
+
+
+def test_qa_f2_facebook_login_real_message() -> None:
+    raw = (FIXTURES / "ytdlp_facebook_login.log").read_text("utf-8")
+    assert "please report this issue" in raw and "--cookies-from-browser" in raw
+    assert dl.classify_error(raw) == errors.LOGIN_REQUIRED
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ("ERROR: [x] 1: Something odd happened; please report this issue on https://github.com/yt-dlp/yt-dlp/issues",
+         errors.GENERIC),
+        ("ERROR: [youtube] a: Unable to extract yt initial data; please report this issue on https://github.com/",
+         errors.ENGINE_OUTDATED),
+        ("ERROR: [instagram] a: Requested content is not available, rate-limit reached or login required. "
+         "Use --cookies", errors.LOGIN_REQUIRED),
+        ("ERROR: [youtube] a: Private video. Sign in if you've been granted access to this video. "
+         "Use --cookies-from-browser", errors.PRIVATE_VIDEO),
+        ("ERROR: [youtube] a: Sign in to confirm your age. This video may be inappropriate for some users. "
+         "Use --cookies", errors.AGE_RESTRICTED),
+        ("ERROR: [youtube] a: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies",
+         errors.BOT_CHECK),
+        ("ERROR: [youtube] a: Video unavailable. This video is not available; please report this issue",
+         errors.VIDEO_UNAVAILABLE),
+        ("ERROR: [youtube] a: The uploader has not made this video available in your country; please report",
+         errors.GEO_BLOCKED),
+    ],
+)
+def test_qa_f2_specific_causes_beat_engine_outdated(line: str, key: str) -> None:
+    assert dl.classify_error(line) == key

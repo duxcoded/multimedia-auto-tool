@@ -11,8 +11,18 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QIcon, QPainter, QPen, QStandardItemModel
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFontMetrics,
+    QIcon,
+    QPainter,
+    QPen,
+    QStandardItemModel,
+    QTextLayout,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
@@ -479,15 +489,118 @@ class ElidedLabel(QLabel):
     def full_text(self) -> str:
         return self._full
 
+    # Width hints never follow the text: a 300-character file name must not widen the window.
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.minimumWidth(), super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.minimumWidth(), super().minimumSizeHint().height())
+
     def resizeEvent(self, event: object) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._refresh()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - stylesheet fonts arrive late
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._refresh()
 
     def _refresh(self) -> None:
         fm = QFontMetrics(self.font())
         shown = fm.elidedText(self._full, self._mode, max(10, self.width()))
         super().setText(shown)
         self.setToolTip(self._full if shown != self._full else "")
+
+
+class ClampedLabel(QLabel):
+    """Word-wrapped plain-text label limited to *max_lines*; the last visible line ends in an ellipsis.
+
+    The height always matches the lines shown (never a half-cut line) and the width hint is 0, so
+    long titles cannot widen their parent. The full text is in the tooltip when it is cut.
+    """
+
+    def __init__(self, text: str = "", max_lines: int = 2, parent: QWidget | None = None, *,
+                 max_width: int | None = None) -> None:
+        super().__init__(parent)
+        self._full = text
+        self._max_lines = max(1, max_lines)
+        self._max_width = max_width  # set: width hint = text width up to this (toasts); else 0
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored if max_width is None else QSizePolicy.Policy.Preferred,
+                           QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(40)
+        self._lines: list[str] = []
+        self._refresh()
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._full = text
+        self._refresh()
+
+    def full_text(self) -> str:
+        return self._full
+
+    def shown_lines(self) -> list[str]:
+        return list(self._lines)
+
+    def _hint_width(self) -> int:
+        if self._max_width is None:
+            return self.minimumWidth()
+        m = self.contentsMargins()
+        natural = QFontMetrics(self.font()).horizontalAdvance(" ".join(self._full.split())) + 2
+        return max(self.minimumWidth(), min(self._max_width, natural + m.left() + m.right()))
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self._hint_width(), self._height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self._hint_width(), self._height())
+
+    def resizeEvent(self, event: object) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._refresh()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._refresh()
+
+    def refresh(self) -> None:
+        """Re-wrap for the current width (call after resizing a hidden label)."""
+        self._refresh()
+
+    def _height(self) -> int:
+        m = self.contentsMargins()
+        return QFontMetrics(self.font()).lineSpacing() * max(1, len(self._lines)) + m.top() + m.bottom()
+
+    def _refresh(self) -> None:
+        fm = QFontMetrics(self.font())
+        width = max(10, self.contentsRect().width())
+        layout = QTextLayout(self._full, self.font())
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        spans: list[tuple[int, int]] = []
+        layout.beginLayout()
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            spans.append((line.textStart(), line.textLength()))
+        layout.endLayout()
+        lines = [self._full[s:s + n].strip() for s, n in spans[: self._max_lines]]
+        cut = len(spans) > self._max_lines
+        if cut:
+            start = spans[self._max_lines - 1][0]
+            rest = " ".join(self._full[start:].split())
+            lines[-1] = fm.elidedText(rest, Qt.TextElideMode.ElideRight, width)
+        old_height = self._height()
+        self._lines = lines
+        super().setText("\n".join(lines))
+        self.setToolTip(self._full if cut else "")
+        if self._height() != old_height:
+            self.updateGeometry()
 
 
 class PathPicker(QWidget):

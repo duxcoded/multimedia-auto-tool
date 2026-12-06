@@ -364,10 +364,11 @@ class ReleaseInfo:
 
 
 class UpdateError(RuntimeError):
-    def __init__(self, key: str, raw_log: str = "") -> None:
+    def __init__(self, key: str, raw_log: str = "", params: dict[str, Any] | None = None) -> None:
         super().__init__(key)
         self.key = key
         self.raw_log = raw_log
+        self.params: dict[str, Any] = dict(params or {})
 
 
 class FakeUpdater:
@@ -379,6 +380,8 @@ class FakeUpdater:
     def __init__(self) -> None:
         self.release: ReleaseInfo | None = None
         self.fail_check: str | None = None  # i18n key to raise from check_app_update
+        self.fail_params: dict[str, Any] = {}  # UpdateError.params for fail_check / fail_engine_check
+        self.fail_engine_check: str | None = None  # i18n key to raise from check_engine_updates
         self.engine_result: dict[str, tuple[str | None, str]] = {
             "yt-dlp": ("2026.11.20", "2026.12.06"),
             "ffmpeg": ("20261205", "20261205"),
@@ -408,7 +411,7 @@ class FakeUpdater:
         self.calls.append("check_app_update")
         self.block.wait(10)
         if self.fail_check:
-            raise UpdateError(self.fail_check, "fake failure")
+            raise UpdateError(self.fail_check, "fake failure", self.fail_params)
         return self.release
 
     def download_and_install_app(self, info: ReleaseInfo, progress_cb: Any = None, cancel: Any = None,
@@ -430,6 +433,8 @@ class FakeUpdater:
     def check_engine_updates(self) -> dict[str, tuple[str | None, str]]:
         self.calls.append("check_engine_updates")
         self.engine_block.wait(10)
+        if self.fail_engine_check:
+            raise UpdateError(self.fail_engine_check, "fake failure", self.fail_params)
         return dict(self.engine_result)
 
     @staticmethod

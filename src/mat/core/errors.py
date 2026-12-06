@@ -72,7 +72,9 @@ def error_text(key: str, params: dict[str, Any] | None = None) -> str:
 
 # ---- yt-dlp ------------------------------------------------------------------
 
-# Order matters: the first rule whose pattern matches wins. Most specific first.
+# Order matters: the first rule whose pattern matches wins. Specific causes the user can act on
+# (age/private/geo/unsupported/bot/login/rate limit/unavailable) come before the generic
+# "engine outdated" and network rules.
 _YTDLP_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (DISK_FULL, (r"no space left on device", r"errno 28\b", r"not enough space on the disk", r"winerror 112\b")),
     (
@@ -105,20 +107,6 @@ _YTDLP_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # "Sign in to confirm you're not a bot": update yt-dlp or give cookies (own message)
     (BOT_CHECK, (r"sign in to confirm",)),
     (
-        ENGINE_OUTDATED,
-        (
-            r"unable to extract",
-            r"\bnsig\b",
-            r"n challenge",
-            r"signature extraction failed",
-            r"precondition check failed",
-            r"requested format is not available",
-            r"http error 403",
-            r"please report this issue",
-            r"unable to decode",
-        ),
-    ),
-    (
         LOGIN_REQUIRED,
         (
             r"login required",
@@ -149,6 +137,21 @@ _YTDLP_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             r"account associated with this video has been terminated",
             r"this live event will begin",
             r"premieres in",
+        ),
+    ),
+    # Only real "extractor broke" signs. NOT "please report this issue": yt-dlp appends it to many
+    # errors (e.g. Facebook "No video found ... use --cookies ... Otherwise ... report this issue").
+    (
+        ENGINE_OUTDATED,
+        (
+            r"unable to extract",
+            r"\bnsig\b",
+            r"n challenge",
+            r"signature extraction failed",
+            r"precondition check failed",
+            r"requested format is not available",
+            r"http error 403",
+            r"unable to decode",
         ),
     ),
     (

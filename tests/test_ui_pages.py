@@ -576,6 +576,217 @@ def test_startup_cleans_updater_temp_in_background(win: QWidget, fake: FakeBacke
     assert wait_until(lambda: "cleanup_temp" in fake.updater.calls)
     assert fake.updater.cleanup_versions == [app_version()]
 
+# --------------------------------------------------------------------------- QA round 1 (m1-m7)
+def _fake_work_area(monkeypatch: pytest.MonkeyPatch, rect: tuple[int, int, int, int]) -> None:
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QScreen
+
+    monkeypatch.setattr(QScreen, "availableGeometry", lambda _self: QRect(*rect))
+
+
+def test_first_run_window_fits_small_work_area(app: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
+    from mat.ui import main_window as mw_mod
+
+    _fake_work_area(monkeypatch, (0, 0, 1280, 752))  # 1920x1200 @150 % minus the taskbar
+    settings.current().window_geometry = ""
+    settings.current().window_maximized = False
+    w = mw_mod.MainWindow()
+    try:
+        assert (w.width(), w.height()) == (1120, 680)  # height: min(760, 90 % of 752) -> kept >= 680 minimum
+        assert w.x() >= 0 and w.y() >= 0
+        assert w.x() + w.width() + mw_mod.FRAME_W <= 1280
+        assert w.y() + w.height() + mw_mod.FRAME_H <= 752
+        assert abs((w.x() + (w.width() + mw_mod.FRAME_W) / 2) - 640) <= 1  # centred
+        # saved geometry from a bigger / other monitor: clamped into this work area
+        w.resize(1600, 1000)
+        w.move(900, 500)
+        w.fit_to_screen()
+        assert w.x() >= 0 and w.y() >= 0
+        assert w.x() + w.width() + mw_mod.FRAME_W <= 1280
+        assert w.y() + w.height() + mw_mod.FRAME_H <= 752
+    finally:
+        w._quit_confirmed = True  # noqa: SLF001
+        w.close()
+        w.deleteLater()
+        flush_deletes()
+
+
+def test_tiny_work_area_lowers_minimum_and_page_scrolls(app: QApplication,  # noqa: ARG001
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    from mat.ui import main_window as mw_mod
+
+    _fake_work_area(monkeypatch, (0, 0, 1024, 600))
+    settings.current().window_geometry = ""
+    w = mw_mod.MainWindow()
+    try:
+        w.show()
+        w.show_page(1)
+        pump()
+        assert w.y() + w.height() + mw_mod.FRAME_H <= 600
+        area = w.convert_page.findChild(QScrollArea, "pageScroll")
+        btn = w.convert_page.btn_convert
+        area.ensureWidgetVisible(btn)  # the main action is always reachable by scrolling
+        pump()
+        top_left = btn.mapTo(area.viewport(), btn.rect().topLeft())
+        assert 0 <= top_left.y() and top_left.y() + btn.height() <= area.viewport().height()
+    finally:
+        w._quit_confirmed = True  # noqa: SLF001
+        w.close()
+        w.deleteLater()
+        flush_deletes()
+
+
+def test_long_job_name_does_not_resize_window(win: QWidget, tmp_path: Path) -> None:
+    long_name = ("Very long title " * 19)[:300]
+    before = win.size()
+    dp = win.download_page
+    dp.url_edit.setPlainText("https://vimeo.com/" + "1" * 250)
+    dp.btn_download.click()
+    pump()
+    q = dp._queue  # noqa: SLF001
+    jid = q.last_id()
+    q.start(jid)
+    q.emit_progress(jid, 40.0, "1.2MiB", "00:10")
+    q.finish(jid, str(tmp_path / (long_name + ".mp4")))
+    pump()
+    row = dp.queue_panel.row(jid)
+    row.title_label.setText(long_name)
+    pump(150)
+    assert win.size() == before
+    assert row.title_label.minimumSizeHint().width() <= 40 and row.title_label.sizeHint().width() <= 40
+    assert row.meta_label.minimumSizeHint().width() <= 40
+    assert row.title_label.full_text() == long_name and row.title_label.text() != long_name  # elided
+
+
+def test_preview_title_is_clamped_to_two_whole_lines(win: QWidget, fake: FakeBackend) -> None:
+    from PySide6.QtGui import QFontMetrics
+
+    dp = win.download_page
+    url = "https://www.youtube.com/watch?v=dM9oozHmNPc"
+    title = "Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) | Lyrics & Vietsub " * 3
+    fake.media[url] = make_media_info(url, title=title, duration=233)
+    dp.url_edit.setPlainText(url)
+    dp.btn_analyze.click()
+    assert wait_until(lambda: dp.preview_title.full_text() == title)
+    pump(100)
+    lbl = dp.preview_title
+    lines = lbl.shown_lines()
+    assert len(lines) == 2 and lines[-1].endswith("…")
+    assert lbl.height() == QFontMetrics(lbl.font()).lineSpacing() * 2  # no half-visible third line
+    assert lbl.toolTip() == title
+    fake.media[url] = make_media_info(url, title="Short", duration=10)
+    dp.btn_analyze.click()
+    assert wait_until(lambda: dp.preview_title.full_text() == "Short")
+    pump(50)
+    assert lbl.shown_lines() == ["Short"] and lbl.toolTip() == ""
+
+
+def test_toasts_stay_clear_of_job_row_buttons(win: QWidget, tmp_path: Path) -> None:
+    from PySide6.QtCore import QRect
+
+    from mat.ui.widgets.toast import Toast
+
+    dp = win.download_page
+    for i in range(3):
+        dp.url_edit.setPlainText(f"https://vimeo.com/{i + 1}")
+        dp.btn_download.click()
+        pump()
+    q = dp._queue  # noqa: SLF001
+    for jid in list(q.job_map):
+        q.start(jid)
+        q.finish(jid, str(tmp_path / f"{jid}.mp4"))
+    pump()
+    area = dp.findChild(QScrollArea, "pageScroll")
+    area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())  # queue in view
+    pump()
+    for i in range(5):
+        Toast.show_message(win, f"Downloaded: a fairly long file name number {i}.mp4", "success")
+    pump(250)
+    toasts = Toast.active(win)
+    visible = [t for t in toasts if not t._closing]  # noqa: SLF001
+    assert len(visible) <= 3
+    assert visible[-1].geometry().top() <= 20  # newest on top, flush with the top edge
+    buttons = []
+    for row in dp.queue_panel.rows():
+        for b in (row.btn_cancel, row.btn_open, row.btn_remove, row.btn_retry, row.btn_details):
+            if b.isVisible():
+                buttons.append(QRect(b.mapTo(win, b.rect().topLeft()), b.size()))
+    assert buttons
+    for t in visible:
+        assert not any(t.geometry().intersects(r) for r in buttons)
+
+
+def test_cancelled_convert_row_has_its_own_hint(app: QApplication) -> None:  # noqa: ARG001
+    for lang in ("en", "vi"):
+        i18n.translator().load(lang)
+        conv = JobRow("c1", "clip.mp4", kind="convert")
+        conv.on_cancelled()
+        dl = JobRow("d1", "clip.mp4", kind="download")
+        dl.on_cancelled()
+        assert conv.meta_label.full_text() == i18n.tr("convert.status.cancelled_hint")
+        assert dl.meta_label.full_text() == i18n.tr("common.status.cancelled_hint")
+        assert conv.meta_label.full_text() != dl.meta_label.full_text()
+        conv.deleteLater()
+        dl.deleteLater()
+    i18n.translator().load("en")
+    flush_deletes()
+
+
+def test_vietnamese_has_no_stray_english_terms(resources: Path) -> None:
+    import json
+    import re
+
+    vi = json.loads((resources / "i18n" / "vi.json").read_text(encoding="utf-8"))
+    words = re.compile(r"\b(file|engine|log|link|playlist|preset|clipboard|thumbnail|codec|lossless|lossy|job|"
+                       r"output|download|update)\b", re.IGNORECASE)
+    allowed = {"convert.preset.alac"}  # "Apple Lossless" is a product name
+    stray = {k: v for k, v in vi.items() if k not in allowed and words.search(re.sub(r"\{\w+\}", "", v))}
+    assert not stray, stray
+
+
+@pytest.mark.parametrize("lang", ["en", "vi"])
+def test_rate_limit_shows_core_key_with_reset_time(win: QWidget, fake: FakeBackend, lang: str) -> None:
+    i18n.translator().load(lang)
+    try:
+        ap = win.about_page
+        fake.updater.fail_check = "update.rate_limited"
+        fake.updater.fail_params = {"time": "14:05"}
+        ap.check_app()
+        assert wait_until(lambda: ap._app_state == "error")  # noqa: SLF001
+        expected = f"{i18n.tr('update.check_failed')}: {i18n.tr('update.rate_limited', time='14:05')}"
+        assert ap.app_status.text() == expected and "14:05" in expected
+        assert i18n.tr("update.failed") not in ap.app_status.text()
+        fake.updater.fail_engine_check = "update.rate_limited"
+        ap.check_engines()
+        assert wait_until(lambda: ap._engine_task is None)  # noqa: SLF001
+        pump()
+        assert ap.engine_status.text() == expected
+        # no reset time: "in about an hour" wording, never an empty placeholder
+        fake.updater.fail_params = {}
+        ap.check_app()
+        assert wait_until(lambda: ap._app_task is None)  # noqa: SLF001
+        pump()
+        assert ap.app_status.text().endswith(i18n.tr("update.rate_limited_later"))
+        # generic core failure: no misleading "Update failed" detail
+        fake.updater.fail_check = "update.failed"
+        ap.check_app()
+        assert wait_until(lambda: ap._app_task is None)  # noqa: SLF001
+        pump()
+        assert ap.app_status.text() == i18n.tr("update.check_failed_generic")
+    finally:
+        i18n.translator().load("en")
+
+
+def test_engine_update_error_params_reach_the_message(win: QWidget, fake: FakeBackend) -> None:
+    ap = win.about_page
+    ap.check_engines()
+    assert wait_until(lambda: bool(ap.pending_engines()))
+    name = ap.pending_engines()[0]
+    ap._on_engine_progress((name, "error", "update.engine_locked", "locked", {"name": name}))  # noqa: SLF001
+    assert ap.engine_status.text() == f"{name}: {i18n.tr('update.engine_locked', name=name)}"
+    ap._on_engine_progress((name, "error", "update.rate_limited", "x", {"time": "09:30"}))  # noqa: SLF001
+    assert "09:30" in ap.engine_status.text()
+
 # --------------------------------------------------------------------------- missing core
 def test_pages_build_when_core_modules_missing(app: QApplication) -> None:  # noqa: ARG001
     be = FakeBackend(missing=("downloader", "converter", "hwaccel", "updater"))

@@ -1,6 +1,6 @@
 """Capture QA screenshots of every page on the real Windows platform plugin (not offscreen).
 
-    .venv\\Scripts\\python.exe scripts\\screenshot_ui.py [--out project-docs/qa] [--size 1100x720]
+    .venv\\Scripts\\python.exe scripts\\screenshot_ui.py [--out project-docs/qa] [--size WxH]
 
 Uses the real core where it works offline (``converter.probe_file`` on media generated with ffmpeg,
 ``hwaccel`` detection, engine versions, the options dataclasses) and the fakes from ``tests/fakes`` for
@@ -9,7 +9,9 @@ everything that needs the network or long-running jobs (link analysis, queues, u
 * ``t3-<page>-light-en.png`` and ``t3-<page>-dark-vi.png`` for download / convert / settings / about
 * ``t3-download-queue-<theme>-<lang>.png``  - analyzed link + queue with running / merging / done / failed jobs
 * ``t3-convert-hires-<theme>-<lang>.png``   - Audio tab, FLAC 24-bit 96 kHz, Hi-Res badge visible
-* ``t3-min-size-vi.png``                     - 1000x680 minimum size in Vietnamese (longest strings)
+* ``t3-min-<page>-vi.png``                   - 1000x680 minimum size in Vietnamese (longest strings)
+* ``t3-qa-*.png``                           - QA round 1: long preview title, toasts over the queue,
+  cancelled convert job, GitHub rate limit (vi + en), all at 1000x680
 """
 
 from __future__ import annotations
@@ -179,12 +181,12 @@ def grab(win, out: Path, name: str) -> Path:  # noqa: ANN001
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "project-docs" / "qa"))
-    ap.add_argument("--size", default="1100x720")
+    ap.add_argument("--size", default="", help="WxH; default = the app's own first-run size for this screen")
     ap.add_argument("--fake-core", action="store_true", help="fakes only (no ffmpeg needed)")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    w, h = (int(v) for v in args.size.lower().split("x"))
+    size = tuple(int(v) for v in args.size.lower().split("x")) if args.size else None
 
     mat_app.setup_logging()
     media = None if args.fake_core else make_media(_tmp / "music")
@@ -218,8 +220,10 @@ def main() -> int:
     from mat.ui.main_window import MainWindow
 
     win = MainWindow()
-    win.resize(w, h)
+    if size:
+        win.resize(*size)
     win.show()
+    print("window size:", win.size().toTuple(), "work area:", win.screen().availableGeometry().getRect())
     pump(600)
 
     for theme_name, lang in COMBOS:
@@ -336,6 +340,64 @@ def main() -> int:
         win.show_page(i)
         clear_toasts(win)
         grab(win, out, f"t3-min-{page}-vi.png")
+
+    # ---- QA round 1 scenes at 1000x680, Vietnamese (m1 rate limit, m3 width, m4 preview, m5 toasts, m6 cancel)
+    from mat.ui.widgets.toast import Toast
+
+    long_title = ("Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) | Lyrics & Vietsub "
+                  "[dM9oozHmNPc] - extended edition with a very long description that keeps going ") * 2
+    long_url = "https://www.youtube.com/watch?v=dM9oozHmNPc"
+    fake.media[long_url] = make_media_info(long_url, title=long_title[:300], thumbnail_url=thumb_url)
+    win.show_page(0)
+    dp = win.download_page
+    size_before = win.size()
+    dp.url_edit.setPlainText(long_url)
+    dp._analyze()  # noqa: SLF001
+    pump(700)
+    dp._download()  # noqa: SLF001
+    q = dp._queue  # noqa: SLF001
+    lid = q.last_id()
+    q.job_map[lid].title = long_title[:300]
+    q.start(lid)
+    q.finish(lid, str(out_dir / (long_title[:300] + ".mp4")))
+    pump(300)
+    print("window size before/after 300-char job:", size_before.toTuple(), win.size().toTuple())
+    clear_toasts(win)
+    scroll_to(dp)
+    grab(win, out, "t3-qa-preview-long-title-vi.png")
+    scroll_to(dp, dp.queue_panel)
+    Toast.show_message(win, f"Đã tải: {long_title[:120]}.mp4", "success", 60000)
+    Toast.show_message(win, "Đã thêm 1 liên kết vào hàng đợi", "info", 60000)
+    grab(win, out, "t3-qa-toasts-queue-vi.png")
+    clear_toasts(win)
+
+    win.show_page(1)
+    cp = win.convert_page
+    cq = cp._queue  # noqa: SLF001
+    cp._convert()  # noqa: SLF001
+    cid = cq.last_id()
+    cq.start(cid)
+    cq.emit_progress(cid, 20.0, "1.1x", "02:10")
+    cq.job_map[cid].state = "cancelled"
+    cq.job_map[cid].cancelled.emit()
+    pump(200)
+    clear_toasts(win)
+    scroll_to(cp, cp.queue_panel)
+    grab(win, out, "t3-qa-convert-cancelled-vi.png")
+    scroll_to(cp)
+
+    win.show_page(3)
+    ab = win.about_page
+    fake.updater.release = None
+    fake.updater.fail_check = "update.rate_limited"
+    fake.updater.fail_params = {"time": "14:05"}
+    ab.check_app()
+    pump(600)
+    clear_toasts(win)
+    grab(win, out, "t3-qa-ratelimit-vi.png")
+    apply("light", "en")
+    grab(win, out, "t3-qa-ratelimit-en.png")
+    fake.updater.fail_check = None
 
     win._quit_confirmed = True  # noqa: SLF001 - fake jobs are "running"; skip the quit dialog
     win.close()

@@ -263,19 +263,14 @@ try {
         $marker = "Portable copy of Multimedia Auto Tool $Version.`r`n" +
                   "This file tells the app not to run Setup.exe for updates. Do not delete it.`r`n"
         [System.IO.File]::WriteAllText((Join-Path $root "portable.txt"), $marker, (New-Object System.Text.ASCIIEncoding))
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        # Python zipfile, not Compress-Archive / ZipFile.CreateFromDirectory: Windows PowerShell 5.1
+        # (.NET Framework) writes "\" in entry names, against the ZIP spec. The script re-reads the zip
+        # (CRC of every entry) and fails on any "\" in a name or a missing required file.
         $zip = Join-Path $Out $ZipName
         if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($root, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
-        $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
-        try {
-            $names = @($archive.Entries | ForEach-Object { $_.FullName -replace "\\", "/" })
-        } finally { $archive.Dispose() }
-        foreach ($need in @("$AppFolder.exe", "portable.txt", "licenses/THIRD-PARTY-NOTICES.md", "licenses/GPL-3.0.txt",
-                            "engines/ffmpeg.exe")) {
-            if ($names -notcontains "$PortableFolder/$need") { throw "portable zip lacks $PortableFolder/$need" }
-        }
-        Write-Host "    zip contains exe, portable.txt, licenses\ and engines\"
+        Invoke-Native $py @((Join-Path $Repo "scripts\make_portable_zip.py"), $root, $zip, "--require",
+            "$AppFolder.exe", "portable.txt", "licenses/THIRD-PARTY-NOTICES.md", "licenses/GPL-3.0.txt",
+            "engines/ffmpeg.exe", "engines/yt-dlp.exe", "engines/deno.exe", "engines/ffprobe.exe")
     }
 
     Invoke-Step "SHA-256 + copy to dist/" {

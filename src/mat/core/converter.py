@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import threading
 import time
@@ -397,7 +398,9 @@ def _hw_quality_args(encoder: str, crf: int) -> list[str]:
     if encoder.endswith("_nvenc"):
         return ["-preset", "p5", "-rc", "vbr", "-cq", q, "-b:v", "0"]
     if encoder.endswith("_qsv"):
-        return ["-preset", "medium", "-global_quality", q]
+        # ":v": -global_quality is a generic AVCodecContext option - unscoped, the native aac encoder
+        # takes it too and switches to quality-VBR (~80 kbit/s instead of -b:a 192k).
+        return ["-preset", "medium", "-global_quality:v", q]
     if encoder.endswith("_amf"):
         args = ["-quality", "balanced", "-rc", "cqp", "-qp_i", q, "-qp_p", q]
         if not encoder.startswith("av1"):
@@ -663,6 +666,15 @@ def _reserve_output(opts: ConvertOptions, ext: str) -> Path:
         return path
 
 
+PARTIAL_MARK = ".mat-part"
+
+
+def partial_path_for(final: Path) -> Path:
+    """Pure. ``<stem>.mat-part.<ext>`` next to *final* (keeps the extension so ffmpeg picks the muxer)."""
+    final = Path(final)
+    return final.with_name(f"{final.stem}{PARTIAL_MARK}{final.suffix}")
+
+
 def _release_output(path: Path | None) -> None:
     if path is not None:
         with _reserved_lock:
@@ -680,7 +692,8 @@ class ConvertJob(JobBase):
         super().__init__(job_id, options, parent)
         self.options: ConvertOptions = options
         self.info: FileInfo | None = info
-        self.output_path: Path | None = None
+        self.output_path: Path | None = None  # final name (reserved); exists only once the job is done
+        self.partial_path: Path | None = None  # what ffmpeg writes: <stem>.mat-part.<ext>
         self.title: str = Path(options.input_path).name
         self.used_encoder: str | None = None
         self._caps = caps
@@ -719,6 +732,7 @@ class ConvertJob(JobBase):
             caps = self._caps if self._caps is not None else (self._caps_provider() if self._caps_provider else None)
 
         self.output_path = _reserve_output(opts, preset.ext)
+        self.partial_path = partial_path_for(self.output_path)
         try:
             rc, is_hw = self._run_ffmpeg(ffmpeg, opts, caps)
             if rc != 0 and is_hw and not self._cancel.is_set():
@@ -731,10 +745,11 @@ class ConvertJob(JobBase):
             if self._cancel.is_set():
                 self._finish_cancelled()
                 return
-            if rc == 0 and self.output_path.exists():
+            if rc == 0 and self.partial_path.exists():
+                final = self._commit_output(opts, preset.ext)
                 self.progress.emit(100.0, "", "")
                 self._set_status("convert.status.done")
-                self._finish_done(str(self.output_path))
+                self._finish_done(str(final))
                 return
             raw = self.tail_text()
             self._delete_partial()
@@ -750,6 +765,26 @@ class ConvertJob(JobBase):
         finally:
             _release_output(self.output_path)
 
+    def _commit_output(self, opts: ConvertOptions, ext: str) -> Path:
+        """Rename the finished partial file to its final name (a free one if that got taken meanwhile)."""
+        assert self.partial_path is not None and self.output_path is not None
+        for _ in range(3):
+            try:
+                os.rename(self.partial_path, self.output_path)  # Windows: fails if the target exists
+                return self.output_path
+            except FileExistsError:
+                old = self.output_path
+                self.output_path = _reserve_output(opts, ext)
+                _release_output(old)
+            except PermissionError:  # antivirus / indexer briefly holding the new file
+                time.sleep(0.2)
+        try:
+            os.rename(self.partial_path, self.output_path)
+        except OSError as exc:
+            self._delete_partial()
+            raise ConvertError(errors.OUTPUT_DIR, str(exc), path=str(self.output_path.parent)) from exc
+        return self.output_path
+
     def _probe(self, path: Path) -> FileInfo | None:
         """ffprobe through :meth:`_start_process` so :meth:`cancel` can kill it. ``None`` = cancelled."""
         proc = self._start_process(probe_args(path), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -764,10 +799,10 @@ class ConvertJob(JobBase):
         return parse_probe_output(proc.proc.returncode, out, err, path)
 
     def _run_ffmpeg(self, ffmpeg: Path, opts: ConvertOptions, caps: HwCaps | None) -> tuple[int, bool]:
-        assert self.output_path is not None
+        assert self.partial_path is not None
         encoder, is_hw = select_encoder(opts, caps if self.info and self.info.has_video else None)
         self.used_encoder = encoder
-        args = build_ffmpeg_args(opts, self.info, caps, ffmpeg=ffmpeg, output_path=self.output_path)
+        args = build_ffmpeg_args(opts, self.info, caps, ffmpeg=ffmpeg, output_path=self.partial_path)
         duration = effective_duration(opts, self.info)
         self._set_status("convert.status.converting")
         proc = self._start_process(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -806,9 +841,10 @@ class ConvertJob(JobBase):
         return rc, is_hw
 
     def _delete_partial(self) -> None:
-        if self.output_path is not None and self.output_path.exists():
-            if _remove_with_retry(self.output_path):
-                self._emit_log(f"cleanup: removed {self.output_path.name}")
+        """Remove ffmpeg's partial file. The final name is never touched (it is only created on success)."""
+        if self.partial_path is not None and self.partial_path.exists():
+            if _remove_with_retry(self.partial_path):
+                self._emit_log(f"cleanup: removed {self.partial_path.name}")
 
     def _cleanup_after_cancel(self) -> None:
         self._delete_partial()
@@ -858,6 +894,7 @@ __all__ = [
     "crf_for_quality",
     "effective_duration",
     "output_path_for",
+    "partial_path_for",
     "parse_ffmpeg_progress",
     "parse_file_info",
     "fit_sample_rate",

@@ -1,4 +1,8 @@
-"""Non-blocking notifications stacked in the bottom-right corner of the main window.
+"""Non-blocking notifications stacked in the top-right corner of the main window.
+
+Top-right sits over the page header (title + subtitle, nothing clickable), so toasts never hide
+the queue rows and their Cancel / Open folder buttons at the bottom of the page. Hovering a
+toast keeps it open; clicking it closes it at once.
 
     Toast.show_message(self, tr("download.toast_added", count=3), "success")
 
@@ -10,11 +14,13 @@ from __future__ import annotations
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, Qt, QTimer
 from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QWidget
 
-from mat.ui.widgets.common import themed_icon
+from mat.ui.widgets.common import ClampedLabel, themed_icon
 
-MARGIN = 20
+MARGIN = 16
 GAP = 8
-MAX_WIDTH = 420
+MAX_WIDTH = 400
+MAX_VISIBLE = 3
+MAX_LINES = 3  # long file names: 3 lines + ellipsis (full text in the tooltip)
 _ICONS = {
     "info": ("icons/info.svg", "accent"),
     "success": ("icons/check_circle.svg", "success"),
@@ -38,12 +44,13 @@ class _Stack(QObject):
         return False
 
     def layout(self) -> None:
-        y = self.window.height() - MARGIN
+        """Newest toast on top, older ones below it, all flush right."""
+        y = MARGIN
         for toast in reversed(self.toasts):
-            toast.adjustSize()
-            y -= toast.height()
+            toast.fit()
             toast.move(self.window.width() - toast.width() - MARGIN, y)
-            y -= GAP
+            toast.raise_()
+            y += toast.height() + GAP
 
 
 class Toast(QFrame):
@@ -61,10 +68,8 @@ class Toast(QFrame):
         icon.setFixedSize(18, 18)
         icon.setPixmap(themed_icon(icon_rel, var, 18).pixmap(18, 18))
         lay.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
-        self.label = QLabel(text, self)
+        self.label = ClampedLabel(text, MAX_LINES, self, max_width=MAX_WIDTH - 60)
         self.label.setObjectName("toastText")
-        self.label.setWordWrap(True)
-        self.label.setMaximumWidth(MAX_WIDTH - 60)
         lay.addWidget(self.label, 1)
         self.setMaximumWidth(MAX_WIDTH)
 
@@ -75,11 +80,23 @@ class Toast(QFrame):
         self._anim.setDuration(180)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._closing = False
-        QTimer.singleShot(msec, self.dismiss)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(msec)
+        self._timer.timeout.connect(self.dismiss)
+        self._timer.start()
+        self.ensurePolished()  # stylesheet font before the first adjustSize()
+        self.label.ensurePolished()
+
+    def fit(self) -> None:
+        """Size to the text: wrap the label at its preferred width first (works while hidden)."""
+        self.label.resize(self.label.sizeHint().width(), self.label.height())
+        self.label.refresh()
+        self.adjustSize()
 
     @property
     def text(self) -> str:
-        return self.label.text()
+        return self.label.full_text()
 
     def appear(self) -> None:
         self.show()
@@ -109,6 +126,15 @@ class Toast(QFrame):
     def mousePressEvent(self, event: object) -> None:  # noqa: N802
         self.dismiss()
 
+    def enterEvent(self, event: object) -> None:  # noqa: N802 - reading it: keep it open
+        self._timer.stop()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: object) -> None:  # noqa: N802
+        if not self._closing:
+            self._timer.start(1500)
+        super().leaveEvent(event)
+
     # ---- API ------------------------------------------------------------------------
     @staticmethod
     def show_message(anchor: QWidget, text: str, level: str = "info", msec: int | None = None) -> "Toast":
@@ -118,8 +144,8 @@ class Toast(QFrame):
         toast = Toast(window, text, level, msec)
         stack = _stack_for(window, create=True)
         stack.toasts.append(toast)
-        if len(stack.toasts) > 4:
-            stack.toasts[0].dismiss()
+        for old in stack.toasts[:-MAX_VISIBLE]:
+            old.dismiss()
         stack.layout()
         toast.appear()
         return toast

@@ -282,7 +282,8 @@ class JobRow(QFrame):
             self.meta_label.setText(self.error_text())
         elif st == "cancelled":
             self.state_label.setText(tr("common.status.cancelled"))
-            self.meta_label.setText(tr("common.status.cancelled_hint"))
+            self.meta_label.setText(tr("common.status.cancelled_hint" if self.kind == "download"
+                                       else "convert.status.cancelled_hint"))
 
     def encoder(self) -> str:
         """Encoder actually used by a convert job (``ConvertJob.used_encoder``, e.g. ``hevc_qsv``)."""

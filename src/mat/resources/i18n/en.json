@@ -134,6 +134,7 @@
   "convert.source_info": "Source",
   "convert.source_streams": "{video} video, {audio} audio",
   "convert.sources_title": "Source files",
+  "convert.status.cancelled_hint": "Cancelled; the unfinished output file was removed",
   "convert.status.converting": "Converting",
   "convert.status.done": "Converted",
   "convert.status.probing": "Reading file info...",
@@ -291,6 +292,7 @@
   "update.btn_update_n_engines": "Update {count} engine(s)",
   "update.changelog": "What's new",
   "update.check_failed": "Could not check for updates",
+  "update.check_failed_generic": "Could not check for updates. Open the log folder for details.",
   "update.checking": "Checking for updates...",
   "update.checksum_mismatch": "The downloaded file is corrupted (checksum mismatch). Please try again.",
   "update.confirm_busy_install": "Running downloads and conversions will be cancelled when the update installs. Continue?",
@@ -324,7 +326,8 @@
   "update.no_changelog": "No release notes.",
   "update.open_release_page": "Open release page",
   "update.portable_hint": "You are using the portable version. Download the new version from the release page that just opened, then extract it over this folder.",
-  "update.rate_limited": "GitHub is limiting requests. Please try again in an hour.",
+  "update.rate_limited": "GitHub is limiting requests. Please try again after {time}.",
+  "update.rate_limited_later": "GitHub is limiting requests. Please try again in about an hour.",
   "update.title": "Update",
   "update.verifying": "Verifying download..."
 }

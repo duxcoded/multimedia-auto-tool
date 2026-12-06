@@ -40,6 +40,7 @@ from mat.ui.bus import bus
 from mat.ui.widgets.common import (
     Banner,
     Card,
+    ClampedLabel,
     ElidedLabel,
     FieldLabel,
     InfoTip,
@@ -201,11 +202,8 @@ class DownloadPage(QWidget):
         iv.addWidget(self.preview_thumb, 0, Qt.AlignmentFlag.AlignTop)
         texts = QVBoxLayout()
         texts.setSpacing(3)
-        self.preview_title = QLabel(info)
+        self.preview_title = ClampedLabel("", max_lines=2, parent=info)  # never a half-cut 3rd line
         self.preview_title.setObjectName("previewTitle")
-        self.preview_title.setWordWrap(True)
-        self.preview_title.setMaximumHeight(44)
-        self.preview_title.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         texts.addWidget(self.preview_title)
         self.preview_uploader = ElidedLabel("", parent=info)
         self.preview_uploader.setObjectName("hintLabel")
@@ -479,7 +477,6 @@ class DownloadPage(QWidget):
         self._preview_url = url
         title = getattr(info, "title", "") or url
         self.preview_title.setText(title)
-        self.preview_title.setToolTip(title)
         self.preview_uploader.setText(getattr(info, "uploader", "") or "")
         self._preview_info = info
         self._retranslate_preview()

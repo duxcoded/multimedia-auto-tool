@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -219,11 +220,38 @@ def test_check_app_update_timeout() -> None:
 
 
 def test_check_app_update_rate_limited() -> None:
-    s = FakeSession({LATEST_APP: FakeResponse(403, {"message": "rate"}, headers={"X-RateLimit-Remaining": "0"})})
+    reset = int(datetime.now().timestamp()) + 900  # 15 min ahead (far-off values fall back to +1 h)
+    s = FakeSession({LATEST_APP: FakeResponse(403, {"message": "rate"},
+                                              headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset)})})
     with pytest.raises(UpdateError) as ei:
         updater.check_app_update("1.0.0", session=s)
-    assert ei.value.key == "update.failed"
+    assert ei.value.key == "update.rate_limited" == updater.KEY_RATE_LIMITED
     assert "rate limit" in ei.value.raw_log
+    assert ei.value.params == {"time": datetime.fromtimestamp(reset).strftime("%H:%M")}
+
+
+def test_rate_limit_429_without_headers_uses_retry_after_or_one_hour() -> None:
+    s = FakeSession({LATEST_APP: FakeResponse(429, {"message": "slow down"}, headers={"Retry-After": "120"})})
+    with pytest.raises(UpdateError) as ei:
+        updater.check_app_update("1.0.0", session=s)
+    assert ei.value.key == "update.rate_limited"
+    now = 1_800_000_000.0
+    assert updater.rate_limit_reset_time({"Retry-After": "120"}, now) == datetime.fromtimestamp(now + 120).strftime("%H:%M")
+    assert updater.rate_limit_reset_time({}, now) == datetime.fromtimestamp(now + 3600).strftime("%H:%M")
+    assert updater.rate_limit_reset_time({"X-RateLimit-Reset": "garbage"}, now) == datetime.fromtimestamp(now + 3600).strftime("%H:%M")
+
+
+def test_403_without_rate_limit_headers_is_not_rate_limited() -> None:
+    s = FakeSession({LATEST_APP: FakeResponse(403, {"message": "forbidden"}, headers={"X-RateLimit-Remaining": "12"})})
+    with pytest.raises(UpdateError) as ei:
+        updater.check_app_update("1.0.0", session=s)
+    assert ei.value.key == "error.network" and ei.value.params == {}
+
+
+def test_update_error_params_default() -> None:
+    e = UpdateError("update.failed", "x")
+    assert e.params == {} and e.raw_log == "x"
+    assert UpdateError("update.engine_locked", "y", {"name": "deno"}).params == {"name": "deno"}
 
 
 def test_check_app_update_server_error() -> None:
@@ -539,7 +567,8 @@ def test_update_engine_rejects_unrunnable_binary(monkeypatch: pytest.MonkeyPatch
     (bin_dir / "yt-dlp.exe").write_bytes(b"OLD")
     with pytest.raises(UpdateError) as ei:
         updater.update_engine("yt-dlp", session=FakeSession(_engine_routes()))
-    assert ei.value.key == "update.failed" and "does not run" in ei.value.raw_log
+    assert ei.value.key == "update.engine_verify_failed" == updater.KEY_VERIFY and "does not run" in ei.value.raw_log
+    assert ei.value.params == {"name": "yt-dlp"}
     assert (bin_dir / "yt-dlp.exe").read_bytes() == b"OLD"
 
 
@@ -579,7 +608,8 @@ def test_replace_files_atomic_rolls_back_when_locked(tmp_path: Path) -> None:
         with pytest.raises(UpdateError) as ei:
             updater.replace_files_atomic({staged / "ffmpeg.exe": bin_dir / "ffmpeg.exe",
                                           staged / "ffprobe.exe": bin_dir / "ffprobe.exe"})
-    assert ei.value.key == "update.engines_busy"
+    assert ei.value.key == "update.engine_locked" == updater.KEY_LOCKED
+    assert ei.value.params == {"name": "ffprobe"}
     assert "in use" in ei.value.raw_log
     assert (bin_dir / "ffmpeg.exe").read_bytes() == b"OLD-ffmpeg.exe"
     assert (bin_dir / "ffprobe.exe").read_bytes() == b"OLD-ffprobe.exe"
@@ -630,7 +660,7 @@ def test_app_worker_check_emits_checked_then_finished(monkeypatch: pytest.Monkey
     events: list[Any] = []
     w.checked.connect(lambda r: events.append(("checked", r)))
     w.finished.connect(lambda: events.append("finished"))
-    w.failed.connect(lambda k, d: events.append(("failed", k)))
+    w.failed.connect(lambda k, d, p: events.append(("failed", k)))
     w.run()
     assert events == [("checked", None), "finished"]
 
@@ -643,7 +673,7 @@ def test_app_worker_failure_does_not_emit_finished(monkeypatch: pytest.MonkeyPat
     w = updater.AppUpdateWorker()
     events: list[Any] = []
     w.finished.connect(lambda: events.append("finished"))
-    w.failed.connect(lambda k, d: events.append((k, d)))
+    w.failed.connect(lambda k, d, p: events.append((k, d)))
     w.run()
     assert events == [("error.network", "offline")]
 
@@ -652,7 +682,7 @@ def test_app_worker_unexpected_exception_is_reported(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(updater, "check_app_update", lambda current=None: 1 / 0)
     w = updater.AppUpdateWorker()
     events: list[Any] = []
-    w.failed.connect(lambda k, d: events.append((k, d)))
+    w.failed.connect(lambda k, d, p: events.append((k, d)))
     w.run()
     assert events and events[0][0] == "update.failed" and "ZeroDivisionError" in events[0][1]
 
@@ -686,6 +716,30 @@ def test_engine_worker_check_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     assert got and {k: tuple(v) for k, v in got[0].items()} == result
 
 
+def test_engine_worker_forwards_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    def locked(name: str, cb, cancel, is_busy) -> str:
+        raise UpdateError("update.engine_locked", "ffmpeg.exe is in use", {"name": "ffmpeg"})
+
+    monkeypatch.setattr(updater, "update_engine", locked)
+    w = updater.EngineUpdateWorker(["ffmpeg"])
+    events: list[Any] = []
+    w.failed.connect(lambda k, d, p: events.append((k, d, p)))
+    w.run()
+    assert events == [("update.engine_locked", "ffmpeg: ffmpeg.exe is in use", {"name": "ffmpeg"})]
+
+
+def test_app_worker_forwards_rate_limit_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    def limited(current: str | None = None) -> None:
+        raise UpdateError("update.rate_limited", "limit", {"time": "14:05"})
+
+    monkeypatch.setattr(updater, "check_app_update", limited)
+    w = updater.AppUpdateWorker()
+    events: list[Any] = []
+    w.failed.connect(lambda k, d, p: events.append((k, p)))
+    w.run()
+    assert events == [("update.rate_limited", {"time": "14:05"})]
+
+
 def test_engine_worker_busy_reports_key(monkeypatch: pytest.MonkeyPatch) -> None:
     def busy(name: str, cb, cancel, is_busy) -> str:
         raise UpdateError("update.engines_busy", "jobs running")
@@ -693,7 +747,7 @@ def test_engine_worker_busy_reports_key(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(updater, "update_engine", busy)
     w = updater.EngineUpdateWorker(["deno"])
     events: list[Any] = []
-    w.failed.connect(lambda k, d: events.append((k, d)))
+    w.failed.connect(lambda k, d, p: events.append((k, d)))
     w.finished.connect(lambda: events.append("finished"))
     w.run()
     assert events == [("update.engines_busy", "deno: jobs running")]
@@ -817,7 +871,7 @@ def test_app_worker_portable_emits_hint(tmp_path: Path, monkeypatch: pytest.Monk
     w = updater.AppUpdateWorker(_info())
     events: list[Any] = []
     w.finished.connect(lambda: events.append("finished"))
-    w.failed.connect(lambda k, d: events.append((k, d)))
+    w.failed.connect(lambda k, d, p: events.append((k, d)))
     w.run()
     assert events == [("update.portable_hint", updater.RELEASES_PAGE)]
     assert w.installer_path is None

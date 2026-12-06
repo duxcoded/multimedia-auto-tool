@@ -19,8 +19,8 @@ import logging
 from base64 import b64decode, b64encode
 from typing import Any
 
-from PySide6.QtCore import QByteArray, QModelIndex, QPointF, QSize, Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QColor, QPainter, QPixmap
+from PySide6.QtCore import QByteArray, QModelIndex, QPointF, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QColor, QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -52,6 +52,8 @@ log = logging.getLogger("mat.ui.main")
 SIDEBAR_WIDTH = 208
 NAV_ICON_SIZE = 20
 MIN_WIDTH, MIN_HEIGHT = 1000, 680
+DEFAULT_WIDTH, DEFAULT_HEIGHT = 1120, 760
+FRAME_W, FRAME_H = 16, 40  # Windows frame + title bar (logical px) around the client area
 STARTUP_CHECK_DELAY_MS = 4000
 HW_WARMUP_DELAY_MS = 1500  # first-run encoder detection takes ~5 s: start it in the background early
 CLEANUP_DELAY_MS = 500  # updater leftovers: after the window is shown, before the 4 s update check
@@ -90,7 +92,7 @@ class NavDelegate(QStyledItemDelegate):
 class MainWindow(QMainWindow):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)
+        self.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)  # may shrink on tiny work areas (_fit_minimum)
         self._pages: list[QWidget] = []
         self._update_badge = False
         self._quit_confirmed = False
@@ -278,6 +280,8 @@ class MainWindow(QMainWindow):
 
     # ---- geometry persistence / quit ---------------------------------------------
     def _restore_geometry(self) -> None:
+        """First run: default size capped to 90 % of the work area, centred. Saved geometry: restored,
+        then clamped into the work area of the screen it lands on (screens/DPI may have changed)."""
         cfg = settings.current()
         restored = False
         if cfg.window_geometry:
@@ -285,10 +289,41 @@ class MainWindow(QMainWindow):
                 restored = self.restoreGeometry(QByteArray(b64decode(cfg.window_geometry)))
             except (ValueError, TypeError):
                 restored = False
-        if not restored:
-            self.resize(1120, 760)
+        if restored:
+            self.fit_to_screen()
+        else:
+            self.place_default()
         if cfg.window_maximized:
             self.showMaximized()
+
+    def _work_area(self) -> QRect:
+        screen = QGuiApplication.screenAt(self.geometry().center()) or self.screen() or QGuiApplication.primaryScreen()
+        return screen.availableGeometry() if screen is not None else QRect(0, 0, DEFAULT_WIDTH, DEFAULT_HEIGHT)
+
+    def _fit_minimum(self, avail: QRect) -> None:
+        """Keep the 1000x680 minimum unless the work area itself is smaller (pages scroll then)."""
+        self.setMinimumSize(min(MIN_WIDTH, avail.width() - FRAME_W), min(MIN_HEIGHT, avail.height() - FRAME_H))
+
+    def place_default(self) -> None:
+        avail = self._work_area()
+        self._fit_minimum(avail)
+        w = max(self.minimumWidth(), min(DEFAULT_WIDTH, int(avail.width() * 0.9)))
+        h = max(self.minimumHeight(), min(DEFAULT_HEIGHT, int(avail.height() * 0.9)))
+        self.resize(w, h)
+        self.move(avail.x() + (avail.width() - w - FRAME_W) // 2, avail.y() + (avail.height() - h - FRAME_H) // 2)
+
+    def fit_to_screen(self) -> None:
+        """Clamp size and position so the whole window (frame included) is inside the work area."""
+        avail = self._work_area()
+        self._fit_minimum(avail)
+        w = max(self.minimumWidth(), min(self.width(), avail.width() - FRAME_W))
+        h = max(self.minimumHeight(), min(self.height(), avail.height() - FRAME_H))
+        if (w, h) != (self.width(), self.height()):
+            self.resize(w, h)
+        x = min(max(self.x(), avail.left()), avail.left() + avail.width() - w - FRAME_W)
+        y = min(max(self.y(), avail.top()), avail.top() + avail.height() - h - FRAME_H)
+        if (x, y) != (self.x(), self.y()):
+            self.move(x, y)
 
     def quit_for_update(self) -> None:
         """Setup has been launched: quit without asking (it needs our files unlocked)."""

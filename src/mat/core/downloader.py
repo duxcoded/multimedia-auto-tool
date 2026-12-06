@@ -146,6 +146,7 @@ class Progress:
     status: str
     fragment_index: int | None = None
     fragment_count: int | None = None
+    valid: bool = True  # False: manifest line / implausible estimate - ignore %, speed, ETA
 
 
 class DownloadError(MatError):
@@ -261,7 +262,16 @@ def _num(value: str) -> float | None:
 def parse_progress_line(line: str) -> Progress | None:
     """Pure. Parse ``MAT|downloaded|total|speed|eta|status[|frag_index|frag_count]``.
 
-    ``NA`` fields become ``None``. Without a byte total, fragment index/count give the percentage.
+    ``NA`` fields become ``None``.
+
+    * Fragmented downloads (HLS/DASH, ``frag_count`` known): the byte total is only an estimate
+      that swings wildly (712 B on the manifest line, then 14 KB .. 60 MB), so the percentage is
+      ``(frag_index - 1) / frag_count`` (``frag_index`` is the 1-based fragment in progress).
+      Lines of fragment 0 (manifest / init) are ``valid=False``.
+    * Plain downloads: ``downloaded / total``; a "downloading" line with ``downloaded >= total``
+      is an implausible estimate -> ``valid=False``.
+
+    Callers skip ``valid=False`` lines entirely (percentage, speed and ETA).
     """
     line = line.strip()
     if not line.startswith("MAT|"):
@@ -280,17 +290,20 @@ def parse_progress_line(line: str) -> Progress | None:
     fc = _num(parts[7]) if len(parts) > 7 else None
     frag_index = int(fi) if fi is not None else None
     frag_count = int(fc) if fc else None
+    valid = True
     if status == "finished":
         pct = 100.0
+    elif frag_count and frag_index is not None:
+        pct = max(0.0, min(100.0, (frag_index - 1) * 100.0 / frag_count))
+        valid = frag_index >= 1
     elif total:
         pct = max(0.0, min(100.0, downloaded * 100.0 / total))
-    elif frag_count and frag_index is not None:
-        pct = max(0.0, min(100.0, frag_index * 100.0 / frag_count))
+        valid = downloaded < total
     else:
         pct = 0.0
     eta = int(eta_f) if eta_f is not None else None
     return Progress(pct=pct, downloaded=downloaded, total=total, speed=speed, eta=eta, status=status,
-                    fragment_index=frag_index, fragment_count=frag_count)
+                    fragment_index=frag_index, fragment_count=frag_count, valid=valid)
 
 
 def classify_error(stderr: str) -> str:
@@ -1209,6 +1222,8 @@ class DownloadJob(JobBase):
                         continue
                     self._set_status("download.status.downloading")
                     if tracker.skipping:  # subtitle / thumbnail download: keep the bar where it is
+                        continue
+                    if not p.valid:  # manifest line / implausible byte estimate: no %, speed or ETA
                         continue
                     overall = tracker.overall(p.pct)
                     now = time.monotonic()

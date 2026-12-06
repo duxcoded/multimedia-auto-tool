@@ -122,6 +122,13 @@ KEY_CANCELLED = "error.cancelled"
 KEY_DISK_FULL = "error.disk_full"
 KEY_FAILED = "update.failed"
 KEY_BUSY = "update.engines_busy"
+"""Download / convert jobs are running (asked through *is_busy* before swapping engines)."""
+KEY_LOCKED = "update.engine_locked"
+"""An engine exe cannot be replaced because another process holds it; params ``{"name": <engine>}``."""
+KEY_VERIFY = "update.engine_verify_failed"
+"""The downloaded engine does not run (``--version`` fails); params ``{"name": <engine>}``."""
+KEY_RATE_LIMITED = "update.rate_limited"
+"""GitHub API rate limit; params ``{"time": "HH:MM"}`` = local time when the limit resets."""
 KEY_PORTABLE = "update.portable_hint"
 KEY_CHECKSUM = "update.checksum_mismatch"
 """App installer could not be verified: SHA-256 differs, or no checksum could be obtained (fail-closed)."""
@@ -141,12 +148,16 @@ ProgressCallback = Callable[[int, int], None]
 
 
 class UpdateError(RuntimeError):
-    """Update failure. ``key`` is an i18n key, ``raw_log`` the technical detail."""
+    """Update failure. ``key`` is an i18n key, ``raw_log`` the technical detail, ``params`` the
+    placeholder values of *key* (same convention as :class:`mat.core.errors.MatError`), e.g.
+    ``update.engine_locked`` -> ``{"name": "ffmpeg"}``, ``update.rate_limited`` -> ``{"time": "14:05"}``.
+    """
 
-    def __init__(self, key: str, raw_log: str = "") -> None:
+    def __init__(self, key: str, raw_log: str = "", params: Mapping[str, Any] | None = None) -> None:
         super().__init__(f"{key}: {raw_log}" if raw_log else key)
         self.key = key
         self.raw_log = raw_log
+        self.params: dict[str, Any] = dict(params or {})
 
 
 @dataclass(frozen=True)
@@ -373,15 +384,41 @@ def _api_get(url: str, session: requests.Session | None = None, allow_404: bool 
         raise _request_error(exc, url) from exc
     if r.status_code == 404 and allow_404:
         return None
-    if r.status_code in (403, 429) and r.headers.get("X-RateLimit-Remaining") == "0":
-        reset = r.headers.get("X-RateLimit-Reset", "?")
-        raise UpdateError(KEY_FAILED, f"GitHub API rate limit exceeded (reset at epoch {reset}); set GITHUB_TOKEN or retry later")
+    if r.status_code == 429 or (r.status_code == 403 and r.headers.get("X-RateLimit-Remaining") == "0"):
+        raise rate_limit_error(r.headers, url)
     if r.status_code >= 400:
         raise UpdateError(KEY_NETWORK, f"HTTP {r.status_code} for {url}: {r.text[:300]}")
     try:
         return r.json()
     except ValueError as exc:
         raise UpdateError(KEY_FAILED, f"invalid JSON from {url}: {exc}") from exc
+
+
+def rate_limit_reset_time(headers: Mapping[str, str], now: float | None = None) -> str:
+    """Local ``HH:MM`` when GitHub lifts the rate limit.
+
+    ``X-RateLimit-Reset`` (epoch seconds) first, then ``Retry-After`` (seconds), else one hour from
+    now (GitHub's primary limit window).
+    """
+    now = time.time() if now is None else now
+    when: float | None = None
+    try:
+        when = float(headers.get("X-RateLimit-Reset") or "")
+    except ValueError:
+        try:
+            when = now + float(headers.get("Retry-After") or "")
+        except ValueError:
+            when = None
+    if when is None or when < now - 86400 or when > now + 7 * 86400:
+        when = now + 3600
+    return datetime.fromtimestamp(when).strftime("%H:%M")
+
+
+def rate_limit_error(headers: Mapping[str, str], url: str = "") -> UpdateError:
+    at = rate_limit_reset_time(headers)
+    detail = (f"GitHub API rate limit exceeded for {url} (X-RateLimit-Reset={headers.get('X-RateLimit-Reset')!s}, "
+              f"Retry-After={headers.get('Retry-After')!s}; resets ~{at} local); set GITHUB_TOKEN or retry later")
+    return UpdateError(KEY_RATE_LIMITED, detail, {"time": at})
 
 
 def _os_error(exc: OSError, what: str) -> UpdateError:
@@ -459,7 +496,7 @@ def _fetch_text(session: requests.Session, url: str) -> str:
 def check_app_update(current: str | None = None, session: requests.Session | None = None) -> ReleaseInfo | None:
     """Return the newer release, or ``None`` when up to date / no release / repo missing.
 
-    Raises :class:`UpdateError` (``error.network`` / ``error.timeout`` / ``update.failed``)
+    Raises :class:`UpdateError` (``error.network`` / ``error.timeout`` / ``update.rate_limited`` / ``update.failed``)
     for real failures such as no connectivity or rate limiting.
     """
     current = current or app_version()
@@ -832,7 +869,7 @@ def replace_files_atomic(pairs: Mapping[Path, Path]) -> None:
     For each pair: rename ``dst`` to ``dst.<ts>.old``, move ``src`` into ``dst``. If any step
     fails (typically ``PermissionError`` because the exe is open by another process), every
     pair already processed is rolled back and :class:`UpdateError` is raised
-    (``update.engines_busy`` for locked files). Backups are deleted at the end; a backup
+    (``update.engine_locked`` + ``{"name": ...}`` for locked files). Backups are deleted at the end; a backup
     that is still locked (old exe still running) is left for :func:`cleanup_stale_backups`.
     """
     stamp = f"{int(time.time() * 1000)}"
@@ -860,7 +897,12 @@ def replace_files_atomic(pairs: Mapping[Path, Path]) -> None:
             except OSError:
                 log.error("updater: rollback cannot restore %s from %s", dst, backup)
         if isinstance(exc, PermissionError):
-            raise UpdateError(KEY_BUSY, f"{current_dst} is in use by another process (close running jobs / antivirus scan): {exc}") from exc
+            name = current_dst.name.removesuffix(".exe") if current_dst is not None else "?"
+            raise UpdateError(
+                KEY_LOCKED,
+                f"{current_dst} is in use by another process (close running jobs / antivirus scan): {exc}",
+                {"name": name},
+            ) from exc
         raise _os_error(exc, f"replacing {current_dst}") from exc
     for _, backup in backups:
         try:
@@ -908,7 +950,7 @@ def update_engine(
             engine = exe.removesuffix(".exe")
             v = verify_engine_binary(engine, path)
             if not v:
-                raise UpdateError(KEY_FAILED, f"downloaded {exe} does not run ({path})")
+                raise UpdateError(KEY_VERIFY, f"downloaded {exe} does not run ({path})", {"name": engine})
             versions[engine] = v
         new_version = versions[name]
 
@@ -962,9 +1004,9 @@ class AppUpdateWorker(QObject):
 
     Signals: ``checked(ReleaseInfo | None)`` (check mode only), ``progress(done, total)``
     bytes, ``status_changed(key)`` (``update.downloading|verifying|installing``),
-    ``finished()`` on success only, ``failed(key, detail)`` on error. In install mode
+    ``finished()`` on success only, ``failed(key, detail, params)`` on error. In install mode
     ``finished`` means the installer is running: the UI must quit the app now.
-    Portable copy: install mode emits ``failed("update.portable_hint", url)`` without
+    Portable copy: install mode emits ``failed("update.portable_hint", url, {})`` without
     downloading; the UI shows the hint and opens *url* (better: check :func:`is_portable`
     first and call ``QDesktopServices.openUrl(release_page_url(info))`` directly).
     Connect ``thread.quit`` to both ``finished`` and ``failed``.
@@ -974,7 +1016,7 @@ class AppUpdateWorker(QObject):
     progress = Signal(int, int)
     status_changed = Signal(str)
     finished = Signal()
-    failed = Signal(str, str)
+    failed = Signal(str, str, object)  # (i18n key, raw log, placeholder params dict) - as mat.ui.workers
 
     def __init__(self, info: ReleaseInfo | None = None, current: str | None = None, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -998,10 +1040,10 @@ class AppUpdateWorker(QObject):
                 )
         except UpdateError as exc:
             log.warning("updater: app update failed: %s", exc)
-            self.failed.emit(exc.key, exc.raw_log)
+            self.failed.emit(exc.key, exc.raw_log, dict(exc.params))
             return
         except Exception as exc:  # noqa: BLE001 - never let an exception reach Qt
-            self.failed.emit(*_unexpected(exc))
+            self.failed.emit(*_unexpected(exc), {})
             return
         self.finished.emit()
 
@@ -1011,7 +1053,7 @@ class EngineUpdateWorker(QObject):
 
     Signals: ``checked(dict)`` = :func:`check_engine_updates` result (check mode),
     ``progress(name, done, total)``, ``engine_done(name, new_version)``, ``finished()``
-    on success only, ``failed(key, detail)`` (stops at the first failing engine).
+    on success only, ``failed(key, detail, params)`` (stops at the first failing engine).
     *is_busy* should return ``DownloadQueue.is_busy() or ConvertQueue.is_busy()``.
     """
 
@@ -1019,7 +1061,7 @@ class EngineUpdateWorker(QObject):
     progress = Signal(str, int, int)
     engine_done = Signal(str, str)
     finished = Signal()
-    failed = Signal(str, str)
+    failed = Signal(str, str, object)  # (i18n key, raw log, placeholder params dict) - as mat.ui.workers
 
     def __init__(
         self,
@@ -1053,9 +1095,9 @@ class EngineUpdateWorker(QObject):
                     self.engine_done.emit(name, version)
         except UpdateError as exc:
             log.warning("updater: engine update failed (%s): %s", current or "check", exc)
-            self.failed.emit(exc.key, f"{current}: {exc.raw_log}" if current else exc.raw_log)
+            self.failed.emit(exc.key, f"{current}: {exc.raw_log}" if current else exc.raw_log, dict(exc.params))
             return
         except Exception as exc:  # noqa: BLE001
-            self.failed.emit(*_unexpected(exc))
+            self.failed.emit(*_unexpected(exc), {})
             return
         self.finished.emit()

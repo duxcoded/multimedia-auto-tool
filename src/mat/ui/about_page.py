@@ -64,6 +64,30 @@ ENGINE_ROWS = ("yt-dlp", "ffmpeg", "deno")
 _FFMPEG_DATE = re.compile(r"^(?:(.*)-)?(\d{8})$")
 
 
+GENERIC_UPDATE_KEYS = frozenset({"", "update.failed", "error.generic"})
+
+
+def update_error_detail(key: str, params: dict | None = None) -> str:
+    """Text for the key the core raised (``UpdateError.key`` + ``.params``); "" for generic keys.
+
+    ``update.rate_limited`` carries ``{time}`` (local HH:MM when GitHub lifts the limit); without it
+    the "try again in about an hour" variant is used so no empty placeholder shows.
+    """
+    params = dict(params or {})
+    if key == "update.rate_limited":
+        time = str(params.get("time") or "").strip()
+        return tr("update.rate_limited", time=time) if time else tr("update.rate_limited_later")
+    if key in GENERIC_UPDATE_KEYS:
+        return ""
+    return tr_safe(key, **params)
+
+
+def check_error_text(key: str, params: dict | None = None) -> str:
+    """"Could not check for updates: <reason>" (app and engine checks)."""
+    detail = update_error_detail(key, params)
+    return f"{tr('update.check_failed')}: {detail}" if detail else tr("update.check_failed_generic")
+
+
 def engine_display(name: str, version: str | None) -> str:
     """Human-friendly engine version (ffmpeg build ``N-129547-g…-20261205`` -> ``2026-12-05 · N-129547``)."""
     if not version:
@@ -418,9 +442,9 @@ class AboutPage(QWidget):
         if getattr(self, "_silent", False):
             return  # start-up check: network errors stay silent
         self._app_state = "error"
-        self._app_error = lambda: tr_safe(key, **(params or {}))
+        self._app_error = lambda: check_error_text(key, params)  # re-translated on language switch
         self._render_app()
-        Toast.show_message(self, f"{tr('update.check_failed')}: {self._app_error()}", "error")
+        Toast.show_message(self, self._app_error(), "error")
 
     def set_release(self, info: Any) -> None:
         """Show *info* as available (used by tests / start-up)."""
@@ -516,7 +540,8 @@ class AboutPage(QWidget):
             return
         if not cancelled:
             log.warning("install failed: %s %s", key, raw[:500])
-            Toast.show_message(self, f"{tr('update.failed')}: {tr_safe(key, **(params or {}))}", "error")
+            detail = update_error_detail(key, params)
+            Toast.show_message(self, f"{tr('update.failed')}: {detail}" if detail else tr("update.failed"), "error")
 
     def _cancel_install(self) -> None:
         if self._install_task is not None:
@@ -558,7 +583,7 @@ class AboutPage(QWidget):
         elif st in ("available", "downloading", "installing") and self._release is not None:
             level, text = "accent", tr("update.app_available", version=getattr(self._release, "version", "?"))
         elif st == "error":
-            level, text = "error", f"{tr('update.check_failed')}: {self._app_error()}"
+            level, text = "error", self._app_error()
         elif st == "unavailable":
             level, text = "warning", tr("common.module_not_ready", feature=tr("update.title"))
         self.app_status.setText(text)
@@ -686,7 +711,7 @@ class AboutPage(QWidget):
         log.info("engine check failed: %s %s", key, raw[:300])
         if getattr(self, "_engine_silent", False):
             return  # start-up check: network errors stay silent
-        self._engine_msg = lambda: f"{tr('update.check_failed')}: {tr_safe(key, **(params or {}))}"
+        self._engine_msg = lambda: check_error_text(key, params)
         self._render_engines()
 
     def pending_engines(self) -> list[str]:
@@ -718,7 +743,9 @@ class AboutPage(QWidget):
                 except Exception as exc:  # noqa: BLE001 - per engine; keep going
                     key = getattr(exc, "key", "error.generic")
                     results[name] = None
-                    t.report((name, "error", key, getattr(exc, "raw_log", str(exc))))
+                    params = getattr(exc, "params", None)
+                    t.report((name, "error", key, getattr(exc, "raw_log", str(exc)),
+                              dict(params) if isinstance(params, dict) else {}))
                     if key == "update.engines_busy":
                         break
             return results
@@ -735,7 +762,7 @@ class AboutPage(QWidget):
 
     @Slot(object)
     def _on_engine_progress(self, payload: Any) -> None:
-        name, kind, a, b = payload
+        name, kind, a, b, *rest = payload
         w = self._engine_widgets.get(name)
         if w is None:
             return
@@ -757,7 +784,8 @@ class AboutPage(QWidget):
             self._engine_msg = lambda: tr("update.engine_updated", name=name, version=engine_display(name, str(a)))
         elif kind == "error":
             self._engine_state[name] = "error"
-            self._engine_msg = lambda: f"{name}: {tr_safe(str(a), name=name)}"
+            params = {"name": name, **(rest[0] if rest else {})}
+            self._engine_msg = lambda: f"{name}: {update_error_detail(str(a), params) or tr('update.failed')}"
             log.warning("engine %s update failed: %s", name, b)
         self._render_engines()
 

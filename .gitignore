@@ -13,3 +13,5 @@ project-docs/qa/*.flac
 project-docs/qa/*.wav
 project-docs/qa/*.mp3
 
+# QA screenshots from real runs show local user paths (kept local)
+project-docs/qa-screens/
