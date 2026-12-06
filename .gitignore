@@ -6,6 +6,7 @@ dist/
 *.spec.bak
 .pytest_cache/
 *.log
+!tests/fixtures/*.log
 src/mat/_version.py
 project-docs/qa/*.mp4
 project-docs/qa/*.mkv

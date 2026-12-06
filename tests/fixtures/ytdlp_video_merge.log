@@ -1,0 +1,30 @@
+[youtube] Extracting URL: https://www.youtube.com/watch?v=dM9oozHmNPc
+[youtube] dM9oozHmNPc: Downloading webpage
+[youtube] dM9oozHmNPc: Downloading tv samsung client config
+[youtube] dM9oozHmNPc: Downloading player 05692067-tv
+[youtube] dM9oozHmNPc: Downloading tv samsung player API JSON
+[youtube] dM9oozHmNPc: Downloading visionos player API JSON
+[youtube] [jsc:deno] Solving JS challenges using deno
+[youtube] dM9oozHmNPc: Downloading m3u8 information
+[info] dM9oozHmNPc: Downloading 1 format(s): 396+251
+[info] Downloading video thumbnail 41 ...
+[info] Writing video thumbnail 41 to: C:\Users\user\Videos\Multimedia Auto Tool\Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) ｜ Lyrics & Vietsub [dM9oozHmNPc].webp
+[download] Sleeping 3.00 seconds as required by the site...
+[download] Destination: C:\Users\user\Videos\Multimedia Auto Tool\Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) ｜ Lyrics & Vietsub [dM9oozHmNPc].f396.mp4
+MAT|7168|4642934|2864129.8534819474|1|downloading
+MAT|64512|4642934|4948842.995976297|0|downloading
+MAT|523264|4642934|10902069.355958134|0|downloading
+MAT|4193280|4642934|10252645.853721095|0|downloading
+MAT|4642934|4642934|7767004.598226667|NA|finished
+[download] Destination: C:\Users\user\Videos\Multimedia Auto Tool\Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) ｜ Lyrics & Vietsub [dM9oozHmNPc].f251.webm
+MAT|3072|4045309|1067603.1061396967|3|downloading
+MAT|31744|4045309|6027614.929421884|0|downloading
+MAT|261120|4045309|11430653.771682635|0|downloading
+MAT|2096128|4045309|6764576.300134956|0|downloading
+MAT|4045309|4045309|8227306.137261614|NA|finished
+[Merger] Merging formats into "C:\Users\user\Videos\Multimedia Auto Tool\Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) ｜ Lyrics & Vietsub [dM9oozHmNPc].mp4"
+Deleting original file C:\Users\user\Videos\Multimedia Auto Tool\Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) ｜ Lyrics & Vietsub [dM9oozHmNPc].f251.webm (pass -k to keep)
+Deleting original file C:\Users\user\Videos\Multimedia Auto Tool\Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) ｜ Lyrics & Vietsub [dM9oozHmNPc].f396.mp4 (pass -k to keep)
+[ThumbnailsConvertor] Converting thumbnail "C:\Users\user\Videos\Multimedia Auto Tool\Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) ｜ Lyrics & Vietsub [dM9oozHmNPc].webp" to png
+[EmbedThumbnail] mutagen: Adding thumbnail to "C:\Users\user\Videos\Multimedia Auto Tool\Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) ｜ Lyrics & Vietsub [dM9oozHmNPc].mp4"
+MATFILE|C:\Users\user\Videos\Multimedia Auto Tool\Love Can Make Your Heart Go Crazy - Tokyo Square (Lofi Cover) ｜ Lyrics & Vietsub [dM9oozHmNPc].mp4

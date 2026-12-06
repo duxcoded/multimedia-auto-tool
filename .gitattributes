@@ -1,0 +1,3 @@
+# Keep exact bytes: license texts are checked by SHA-256 and shipped as-is; fixtures are real tool output.
+installer/licenses/** -text
+tests/fixtures/** -text
