@@ -1,6 +1,6 @@
 r"""Stage the ``licenses`` folder shipped next to the exe (Setup.exe and portable zip).
 
-    python scripts/gen_notices.py --out <dir> [--engines build\engines]
+    python scripts/gen_notices.py --out <dir> [--engines build\engines] [--ffmpeg-source <tarball name>]
 
 Copies ``installer/licenses`` to *out*, overwrites ``LICENSE`` with the repo-root one, and renders
 ``THIRD-PARTY-NOTICES.md``:
@@ -9,7 +9,9 @@ Copies ``installer/licenses`` to *out*, overwrites ``LICENSE`` with the repo-roo
   interpreter running this script (the one PyInstaller bundles) - CI may use a newer 3.13.x;
 * the ``<!-- ENGINE-VERSIONS ... -->`` marker plus the line after it become a table of the engines
   in *engines* (``versions.json`` written by ``fetch_engines.py``; ffmpeg's exact commit comes from
-  ``ffmpeg -version``).
+  ``ffmpeg -version``);
+* ``--ffmpeg-source NAME`` (release builds, ``build.ps1 -WithFfmpegSource``) adds a note that the
+  FFmpeg source tarball *NAME* is attached to the same GitHub Release (GPL-3.0 section 6).
 
 Exit code 1 if a required file is missing or a placeholder is left. Run by ``scripts/build.ps1``.
 """
@@ -71,7 +73,13 @@ def ffmpeg_version(engines_dir: Path) -> str | None:
     return engines.parse_version_output("ffmpeg", proc.stdout + proc.stderr)
 
 
-def engine_table(engines_dir: Path | None) -> str:
+def ffmpeg_source_note(asset: str, app_version: str) -> str:
+    release = f"https://github.com/{updater.GITHUB_REPO}/releases/tag/v{app_version}"
+    return (f"\n**FFmpeg source code (GPL-3.0):** the complete source of the exact FFmpeg commit above is attached "
+            f"to the same GitHub Release as this program, as `{asset}` (+ `{asset}.sha256`): {release}\n")
+
+
+def engine_table(engines_dir: Path | None, ffmpeg_source: str | None = None, app_version: str = "") -> str:
     data: dict = {}
     if engines_dir is not None and (engines_dir / "versions.json").is_file():
         data = json.loads((engines_dir / "versions.json").read_text("utf-8"))
@@ -94,22 +102,25 @@ def engine_table(engines_dir: Path | None) -> str:
     if not data:
         rows.append("")
         rows.append("(No `versions.json` found at build time: versions unknown.)")
-    return "\n".join(rows) + "\n"
+    text = "\n".join(rows) + "\n"
+    if ffmpeg_source:
+        text += ffmpeg_source_note(ffmpeg_source, app_version)
+    return text
 
 
-def render(text: str, versions: dict[str, str], engines_dir: Path | None) -> str:
-    text = MARKER.sub(lambda _m: engine_table(engines_dir), text, count=1)
+def render(text: str, versions: dict[str, str], engines_dir: Path | None, ffmpeg_source: str | None = None) -> str:
+    text = MARKER.sub(lambda _m: engine_table(engines_dir, ffmpeg_source, versions.get("app", "")), text, count=1)
     return PLACEHOLDER.sub(lambda m: versions.get(m.group(0)[2:-2], m.group(0)), text)
 
 
-def stage(out: Path, engines_dir: Path | None) -> list[str]:
+def stage(out: Path, engines_dir: Path | None, ffmpeg_source: str | None = None) -> list[str]:
     """Build *out*; returns a list of problems (empty = OK)."""
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(SOURCE, out)
     shutil.copy2(ROOT / "LICENSE", out / "LICENSE")
     notices = out / NOTICES
-    rendered = render(notices.read_text("utf-8"), runtime_versions(), engines_dir)
+    rendered = render(notices.read_text("utf-8"), runtime_versions(), engines_dir, ffmpeg_source)
     notices.write_text(rendered, encoding="utf-8", newline="\n")
     problems = [f"missing {name}" for name in REQUIRED if not (out / name).is_file()]
     left = sorted(set(PLACEHOLDER.findall(rendered)))
@@ -124,8 +135,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--engines", type=Path, default=ROOT / "build" / "engines")
+    ap.add_argument("--ffmpeg-source", default="", help="FFmpeg source tarball attached to the same Release")
     args = ap.parse_args(argv)
-    problems = stage(args.out, args.engines if args.engines.is_dir() else None)
+    problems = stage(args.out, args.engines if args.engines.is_dir() else None, args.ffmpeg_source or None)
     for p in problems:
         print(f"gen_notices: {p}", file=sys.stderr)
     if problems:

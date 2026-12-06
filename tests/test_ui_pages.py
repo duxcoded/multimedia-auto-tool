@@ -447,6 +447,135 @@ def test_engine_update_refused_while_jobs_run(win: QWidget, fake: FakeBackend) -
     assert "update_engine" not in " ".join(map(str, fake.updater.calls))
 
 
+# --------------------------------------------------------------------------- quit / update guard (review round 2)
+def _record_questions(monkeypatch: pytest.MonkeyPatch, answer: str = "No") -> list[str]:
+    import mat.ui.main_window as mw_mod
+    from PySide6.QtWidgets import QMessageBox
+
+    asked: list[str] = []
+
+    def question(_parent: object, _title: str, text: str, *_a: object, **_kw: object) -> object:
+        asked.append(text)
+        return getattr(QMessageBox.StandardButton, answer)
+
+    monkeypatch.setattr(mw_mod.QMessageBox, "question", staticmethod(question))
+    return asked
+
+
+def test_install_done_quits_without_asking(win: QWidget, fake: FakeBackend,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    import mat.ui.main_window as mw_mod
+
+    asked = _record_questions(monkeypatch)
+    quits: list[int] = []
+    monkeypatch.setattr(mw_mod.QApplication, "quit", staticmethod(lambda: quits.append(1)))
+    shutdowns: list[int] = []
+    monkeypatch.setattr(fake, "shutdown", lambda timeout_ms=10000: shutdowns.append(timeout_ms))
+    fake.download_queue().add(object())  # a job is "running": closeEvent would normally ask
+    ap = win.about_page
+    ap.set_release(fake.updater.sample_release("1.1.0"))
+    ap._on_install_done(None)  # noqa: SLF001 - Setup launched
+    assert wait_until(lambda: bool(quits), 4000)
+    assert win._quit_confirmed  # noqa: SLF001
+    win.close()  # what QApplication.quit() does in Qt 6: close events must be accepted silently
+    pump()
+    assert not win.isVisible()
+    assert asked == []
+    assert shutdowns == [5000]  # once, not again in closeEvent
+
+
+def test_close_while_engine_update_runs_asks_then_cancels(win: QWidget, fake: FakeBackend,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    ap = win.about_page
+    ap.check_engines()
+    assert wait_until(lambda: bool(ap.pending_engines()))
+    fake.updater.engine_block.clear()  # update_engine now hangs until set()
+    try:
+        ap.update_engines()
+        assert ap.is_updating()
+        asked = _record_questions(monkeypatch, "No")
+        win.close()
+        pump()
+        assert asked == [i18n.tr("common.confirm_quit_updating")]
+        assert win.isVisible() and ap.is_updating()
+        asked = _record_questions(monkeypatch, "Yes")
+        win.close()
+        pump()
+        assert asked == [i18n.tr("common.confirm_quit_updating")]
+        assert not win.isVisible()
+        assert ap._engine_task is not None and ap._engine_task.cancelled  # noqa: SLF001
+    finally:
+        fake.updater.engine_block.set()
+    assert wait_until(lambda: ap._engine_task is None)  # noqa: SLF001
+
+
+def test_silent_engine_check_disables_buttons_without_spinner(win: QWidget, fake: FakeBackend,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    ap = win.about_page
+    fake.updater.engine_block.clear()
+    try:
+        ap.check_engines_silent()
+        pump()
+        assert not ap.btn_check_engines.isEnabled()
+        assert not ap.btn_update_engines.isEnabled()
+        assert not ap.engine_spinner.spinning
+        assert not ap.is_updating()  # a check is not an update: closing does not ask about it
+        asked = _record_questions(monkeypatch, "No")
+        win.close()
+        pump()
+        assert asked == []
+    finally:
+        fake.updater.engine_block.set()
+    assert wait_until(lambda: ap._engine_task is None)  # noqa: SLF001
+    pump()
+    assert ap.btn_check_engines.isEnabled()
+
+
+def test_engine_and_app_messages_follow_language_switch(win: QWidget, fake: FakeBackend) -> None:
+    ap = win.about_page
+    translator = i18n.translator()
+    try:
+        ap.check_engines()
+        assert wait_until(lambda: ap._engine_task is None)  # noqa: SLF001
+        pump()
+        n = len(ap.pending_engines())
+        key = "update.engines_n_available" if n else "update.engines_all_latest"
+        assert ap.engine_status.text() == i18n.tr(key, count=n)
+        fake.updater.fail_check = "error.network"
+        ap.check_app()
+        assert wait_until(lambda: ap._app_state == "error")  # noqa: SLF001
+        en_engine, en_app = ap.engine_status.text(), ap.app_status.text()
+        translator.load("vi")
+        pump()
+        assert ap.engine_status.text() == i18n.tr(key, count=n) != en_engine
+        assert ap.app_status.text() == f"{i18n.tr('update.check_failed')}: {i18n.tr('error.network')}" != en_app
+    finally:
+        translator.load("en")
+    pump()
+    assert ap.engine_status.text() == en_engine
+
+
+def test_changelog_links_open_https_only(win: QWidget, monkeypatch: pytest.MonkeyPatch) -> None:
+    import mat.ui.about_page as about_mod
+    from PySide6.QtCore import QUrl
+
+    opened: list[str] = []
+    monkeypatch.setattr(about_mod, "open_url", opened.append)
+    cl = win.about_page.changelog
+    assert not cl.openExternalLinks() and not cl.openLinks()
+    for bad in ("file:///C:/Windows/System32/calc.exe", "http://example.com/x", "ms-settings:privacy",
+                "javascript:alert(1)", "//server/share/a.exe"):
+        cl.anchorClicked.emit(QUrl(bad))
+    cl.anchorClicked.emit(QUrl("https://github.com/duxcoded/multimedia-auto-tool/releases"))
+    assert opened == ["https://github.com/duxcoded/multimedia-auto-tool/releases"]
+
+
+def test_startup_cleans_updater_temp_in_background(win: QWidget, fake: FakeBackend) -> None:  # noqa: ARG001
+    from mat.core.version import app_version
+
+    assert wait_until(lambda: "cleanup_temp" in fake.updater.calls)
+    assert fake.updater.cleanup_versions == [app_version()]
+
 # --------------------------------------------------------------------------- missing core
 def test_pages_build_when_core_modules_missing(app: QApplication) -> None:  # noqa: ARG001
     be = FakeBackend(missing=("downloader", "converter", "hwaccel", "updater"))

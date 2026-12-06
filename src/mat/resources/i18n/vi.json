@@ -29,6 +29,7 @@
   "common.clear_finished": "Xoá mục đã xong",
   "common.close": "Đóng",
   "common.confirm_quit_busy": "Vẫn còn tác vụ tải hoặc chuyển đổi đang chạy. Thoát và huỷ chúng?",
+  "common.confirm_quit_updating": "Bản cập nhật vẫn đang tải hoặc đang cài. Vẫn thoát? Việc cập nhật sẽ bị huỷ.",
   "common.copied": "Đã sao chép vào clipboard",
   "common.keep": "Giữ nguyên",
   "common.loading": "Đang tải...",

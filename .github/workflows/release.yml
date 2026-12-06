@@ -1,7 +1,9 @@
 name: Release
 
 # Push a tag "v<VERSION>" (e.g. v1.0.0) -> build on Windows -> GitHub Release with
-#   Multimedia-Auto-Tool-Setup-<ver>.exe, Multimedia-Auto-Tool-<ver>-portable.zip and their .sha256.
+#   Multimedia-Auto-Tool-Setup-<ver>.exe, Multimedia-Auto-Tool-<ver>-portable.zip and their .sha256, plus
+#   ffmpeg-source-<commit>.tar.gz (+ .sha256): the FFmpeg source of the exact commit of the bundled ffmpeg.exe
+#   (GPL-3.0 corresponding source; THIRD-PARTY-NOTICES.md points to it).
 # The in-app updater (src/mat/core/updater.py) reads releases/latest and these exact asset names.
 # "Run workflow" (workflow_dispatch) builds the same artifacts without publishing a release.
 
@@ -74,7 +76,15 @@ jobs:
           "ISCC=$iscc" >> $env:GITHUB_ENV
 
       - name: Build installer + portable zip
-        run: ./scripts/build.ps1 -ISCC "$env:ISCC" -WorkRoot "$env:RUNNER_TEMP\mat-build"
+        # -WithFfmpegSource: scripts/fetch_ffmpeg_source.py reads the commit from `ffmpeg -version`, downloads
+        # https://github.com/FFmpeg/FFmpeg/archive/<sha>.tar.gz -> dist/ffmpeg-source-<commit>.tar.gz
+        run: ./scripts/build.ps1 -ISCC "$env:ISCC" -WorkRoot "$env:RUNNER_TEMP\mat-build" -WithFfmpegSource
+
+      - name: FFmpeg source tarball present
+        run: |
+          $src = @(Get-ChildItem dist -Filter "ffmpeg-source-*.tar.gz")
+          if ($src.Count -ne 1) { throw "expected exactly one dist/ffmpeg-source-*.tar.gz, found $($src.Count)" }
+          Write-Host "FFmpeg source: $($src[0].Name) ($([math]::Round($src[0].Length / 1MB, 1)) MB)"
 
       - name: Release notes from CHANGELOG.md
         run: |
@@ -88,13 +98,16 @@ jobs:
           for ($j = $start + 1; $j -lt $lines.Count -and $lines[$j] -notmatch '^## \['; $j++) { $body.Add($lines[$j]) }
           $text = ($body -join "`n").Trim()
           $text += "`n`n---`nSHA-256 checksums are attached as ``.sha256`` files. Windows 10/11 x64."
+          $text += "`nThe ``ffmpeg-source-*.tar.gz`` asset is the source code of the bundled FFmpeg (GPL-3.0); see licenses\THIRD-PARTY-NOTICES.md."
           [System.IO.File]::WriteAllText("$env:RUNNER_TEMP\notes.md", $text, (New-Object System.Text.UTF8Encoding($false)))
           Get-Content "$env:RUNNER_TEMP\notes.md"
 
       - uses: actions/upload-artifact@v4
         with:
           name: multimedia-auto-tool-${{ env.VERSION }}
-          path: dist/Multimedia-Auto-Tool-*
+          path: |
+            dist/Multimedia-Auto-Tool-*
+            dist/ffmpeg-source-*
           if-no-files-found: error
           retention-days: 14
 
@@ -104,7 +117,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $files = Get-ChildItem dist -Filter "Multimedia-Auto-Tool-*" | ForEach-Object { $_.FullName }
+          $files = Get-ChildItem dist | Where-Object { $_.Name -like "Multimedia-Auto-Tool-*" -or $_.Name -like "ffmpeg-source-*" } |
+            ForEach-Object { $_.FullName }
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag exists: replacing assets"

@@ -22,6 +22,7 @@ from typing import Any
 from PySide6.QtCore import QByteArray, QModelIndex, QPointF, QSize, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -44,6 +45,7 @@ from mat.ui.bus import bus
 from mat.ui.convert_page import ConvertPage
 from mat.ui.download_page import DownloadPage
 from mat.ui.settings_page import SettingsPage
+from mat.ui.workers import Task
 
 log = logging.getLogger("mat.ui.main")
 
@@ -52,6 +54,7 @@ NAV_ICON_SIZE = 20
 MIN_WIDTH, MIN_HEIGHT = 1000, 680
 STARTUP_CHECK_DELAY_MS = 4000
 HW_WARMUP_DELAY_MS = 1500  # first-run encoder detection takes ~5 s: start it in the background early
+CLEANUP_DELAY_MS = 500  # updater leftovers: after the window is shown, before the 4 s update check
 BADGE_ROLE = Qt.ItemDataRole.UserRole + 10
 
 # (i18n key, icon resource, page class) - order defines the sidebar order
@@ -91,6 +94,8 @@ class MainWindow(QMainWindow):
         self._pages: list[QWidget] = []
         self._update_badge = False
         self._quit_confirmed = False
+        self._shut_down = False
+        self._cleanup_task: Task | None = None
         self._build()
         self._restore_geometry()
         self.retranslate()
@@ -101,9 +106,11 @@ class MainWindow(QMainWindow):
         bus().navigate.connect(self.navigate)
         bus().update_available.connect(self._on_update_available)
         bus().engine_updates.connect(self._on_engine_updates)
+        bus().quit_for_update.connect(self.quit_for_update)
         if settings.current().check_updates_on_start:
             QTimer.singleShot(STARTUP_CHECK_DELAY_MS, self._startup_update_check)
         QTimer.singleShot(HW_WARMUP_DELAY_MS, self._warm_up_hw)
+        QTimer.singleShot(CLEANUP_DELAY_MS, self._cleanup_update_temp)
 
     # ---- construction --------------------------------------------------------
     def _build(self) -> None:
@@ -254,6 +261,21 @@ class MainWindow(QMainWindow):
         self.about_page.check_app_silent()
         self.about_page.check_engines_silent()  # force=False: ffmpeg only when >= 30 days old
 
+    def _cleanup_update_temp(self) -> None:
+        """Remove updater leftovers (old Setup, *.part, engine work dirs) off the GUI thread."""
+        mod = self.about_page._updater()
+        fn = getattr(mod, "cleanup_temp", None) if mod is not None else None
+        if not callable(fn) or (self._cleanup_task is not None and self._cleanup_task.running):
+            return
+        version = app_version()
+        task = Task(lambda _t: fn(version), name="mat-cleanup-temp")
+        task.failed.connect(self._on_cleanup_failed)
+        self._cleanup_task = task
+        task.start()
+
+    def _on_cleanup_failed(self, key: str, raw: str, _params: object) -> None:
+        log.info("update temp cleanup failed: %s %s", key, raw[:300])
+
     # ---- geometry persistence / quit ---------------------------------------------
     def _restore_geometry(self) -> None:
         cfg = settings.current()
@@ -268,14 +290,30 @@ class MainWindow(QMainWindow):
         if cfg.window_maximized:
             self.showMaximized()
 
+    def quit_for_update(self) -> None:
+        """Setup has been launched: quit without asking (it needs our files unlocked)."""
+        log.info("quitting for update")
+        self._quit_confirmed = True
+        self._shutdown_backend()
+        QApplication.quit()
+
+    def _shutdown_backend(self) -> None:
+        if not self._shut_down:
+            self._shut_down = True
+            backend().shutdown(5000)
+
     def closeEvent(self, event: QCloseEvent) -> None:
         be = backend()
-        if be.is_busy() and not self._quit_confirmed:
-            answer = QMessageBox.question(self, tr("app.name"), tr("common.confirm_quit_busy"))
-            if answer != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
-        be.shutdown(5000)
+        if not self._quit_confirmed:
+            updating = self.about_page.is_updating()
+            if updating or be.is_busy():
+                key = "common.confirm_quit_updating" if updating else "common.confirm_quit_busy"
+                answer = QMessageBox.question(self, tr("app.name"), tr(key))
+                if answer != QMessageBox.StandardButton.Yes:
+                    event.ignore()
+                    return
+            self.about_page.cancel_updates()
+        self._shutdown_backend()
         cfg = settings.current()
         cfg.window_maximized = self.isMaximized()
         if not self.isMaximized():

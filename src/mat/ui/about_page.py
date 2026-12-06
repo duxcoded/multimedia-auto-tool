@@ -13,9 +13,10 @@ import datetime as _dt
 import inspect
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Slot
+from PySide6.QtCore import Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -97,13 +98,15 @@ class AboutPage(QWidget):
         self._versions_task: Task | None = None
         self._release: Any = None
         self._app_state = "idle"  # idle | checking | latest | available | error | downloading | installing | unavailable
-        self._app_error = ""
+        # Messages are stored lazily (re-evaluated on render) so a language switch re-translates them.
+        self._app_error: Callable[[], str] = str
         self._install_pct = -1
         self._install_status = ""
         self._installed: dict[str, str | None] = {}
         self._latest: dict[str, str | None] = {}
         self._engine_state: dict[str, str] = {}  # name -> unknown|ok|outdated|missing|updating|updated|error
-        self._engine_msg = ""
+        self._engine_msg: Callable[[], str] | None = None
+        self._engine_task_kind = ""  # "check" | "update" while _engine_task runs
         self._versions_loaded = False
         if self._updater() is None:
             self._app_state = "unavailable"
@@ -216,7 +219,11 @@ class AboutPage(QWidget):
         rp.addWidget(self.changelog_title)
         self.changelog = QTextBrowser(self.release_panel)
         self.changelog.setObjectName("changelog")
-        self.changelog.setOpenExternalLinks(True)
+        # Release notes come from the network: never let Qt follow links itself (file:, custom
+        # schemes...). _on_changelog_link opens https:// only.
+        self.changelog.setOpenExternalLinks(False)
+        self.changelog.setOpenLinks(False)
+        self.changelog.anchorClicked.connect(self._on_changelog_link)
         self.changelog.setMaximumHeight(150)
         rp.addWidget(self.changelog)
         prow = QHBoxLayout()
@@ -411,9 +418,9 @@ class AboutPage(QWidget):
         if getattr(self, "_silent", False):
             return  # start-up check: network errors stay silent
         self._app_state = "error"
-        self._app_error = tr_safe(key, **(params or {}))
+        self._app_error = lambda: tr_safe(key, **(params or {}))
         self._render_app()
-        Toast.show_message(self, f"{tr('update.check_failed')}: {self._app_error}", "error")
+        Toast.show_message(self, f"{tr('update.check_failed')}: {self._app_error()}", "error")
 
     def set_release(self, info: Any) -> None:
         """Show *info* as available (used by tests / start-up)."""
@@ -495,7 +502,8 @@ class AboutPage(QWidget):
         self._render_app()
         if self._be.is_busy():
             self._be.cancel_all()
-        QTimer.singleShot(1500, QApplication.quit)
+        # MainWindow.quit_for_update skips the "jobs running" dialog (Qt6 quit() sends close events).
+        QTimer.singleShot(1500, bus().quit_for_update.emit)
 
     @Slot(str, str, object)
     def _on_install_failed(self, key: str, raw: str, params: dict) -> None:
@@ -516,6 +524,27 @@ class AboutPage(QWidget):
         else:
             self.release_panel.hide()
 
+    @Slot(QUrl)
+    def _on_changelog_link(self, url: QUrl) -> None:
+        """Release-notes links: open https:// in the browser, ignore every other scheme."""
+        if url.scheme().lower() == "https" and url.host():
+            open_url(url.toString())
+        else:
+            log.warning("changelog link blocked: %s", url.toString()[:200])
+
+    # ---- quit guard (MainWindow.closeEvent) -----------------------------------
+    def is_updating(self) -> bool:
+        """True while the Setup download or an engine update (not a mere check) is running."""
+        install = self._install_task is not None and self._install_task.running
+        engines = (self._engine_task is not None and self._engine_task.running
+                   and self._engine_task_kind == "update")
+        return install or engines
+
+    def cancel_updates(self) -> None:
+        for task in (self._install_task, self._engine_task):
+            if task is not None and task.running:
+                task.cancel()
+
     def _render_app(self) -> None:
         st = self._app_state
         busy = st in ("checking", "downloading")
@@ -529,7 +558,7 @@ class AboutPage(QWidget):
         elif st in ("available", "downloading", "installing") and self._release is not None:
             level, text = "accent", tr("update.app_available", version=getattr(self._release, "version", "?"))
         elif st == "error":
-            level, text = "error", f"{tr('update.check_failed')}: {self._app_error}"
+            level, text = "error", f"{tr('update.check_failed')}: {self._app_error()}"
         elif st == "unavailable":
             level, text = "warning", tr("common.module_not_ready", feature=tr("update.title"))
         self.app_status.setText(text)
@@ -577,7 +606,7 @@ class AboutPage(QWidget):
         mod = self._updater()
         if mod is None or not hasattr(mod, "check_engine_updates"):
             if not silent:
-                self._engine_msg = tr("common.module_not_ready", feature=tr("about.engines"))
+                self._engine_msg = lambda: tr("common.module_not_ready", feature=tr("about.engines"))
                 self._render_engines()
             return
         if self._engine_task is not None and self._engine_task.running:
@@ -588,13 +617,14 @@ class AboutPage(QWidget):
         task.done.connect(self._on_engines_checked)
         task.failed.connect(self._on_engines_failed)
         self._engine_task = task
+        self._engine_task_kind = "check"
         self._engine_force = not silent
         self._engine_silent = silent
         if not silent:
-            self._engine_msg = tr("update.checking")
+            self._engine_msg = lambda: tr("update.checking")
             self.engine_spinner.start()
-            self._render_engines()
         task.start()
+        self._render_engines()  # silent too: buttons disabled while the check runs (no spinner)
 
     def check_engines_silent(self) -> None:
         self.check_engines(silent=True)
@@ -644,7 +674,8 @@ class AboutPage(QWidget):
             else:
                 self._engine_state[name] = "outdated" if self._outdated(name) else "ok"
         n = sum(1 for s in self._engine_state.values() if s in ("outdated", "missing"))
-        self._engine_msg = tr("update.engines_n_available", count=n) if n else tr("update.engines_all_latest")
+        self._engine_msg = ((lambda: tr("update.engines_n_available", count=n)) if n
+                            else (lambda: tr("update.engines_all_latest")))
         self._render_engines()
         bus().engine_updates.emit(self.badge_engines())
 
@@ -655,7 +686,7 @@ class AboutPage(QWidget):
         log.info("engine check failed: %s %s", key, raw[:300])
         if getattr(self, "_engine_silent", False):
             return  # start-up check: network errors stay silent
-        self._engine_msg = f"{tr('update.check_failed')}: {tr_safe(key, **(params or {}))}"
+        self._engine_msg = lambda: f"{tr('update.check_failed')}: {tr_safe(key, **(params or {}))}"
         self._render_engines()
 
     def pending_engines(self) -> list[str]:
@@ -697,6 +728,7 @@ class AboutPage(QWidget):
         task.done.connect(self._on_engines_updated)
         task.failed.connect(self._on_engines_failed)
         self._engine_task = task
+        self._engine_task_kind = "update"
         self.engine_spinner.start()
         task.start()
         self._render_engines()
@@ -710,7 +742,7 @@ class AboutPage(QWidget):
         if kind == "start":
             self._engine_state[name] = "updating"
             w["bar"].setValue(0)
-            self._engine_msg = tr("update.engine_updating", name=name)
+            self._engine_msg = lambda: tr("update.engine_updating", name=name)
         elif kind == "progress":
             if b:
                 w["bar"].setValue(int(a * 1000 / b))
@@ -722,10 +754,10 @@ class AboutPage(QWidget):
             self._installed[name] = str(a)
             self._latest[name] = str(a) if name != "ffmpeg" else self._latest.get(name)
             w["bar"].setValue(1000)
-            self._engine_msg = tr("update.engine_updated", name=name, version=engine_display(name, str(a)))
+            self._engine_msg = lambda: tr("update.engine_updated", name=name, version=engine_display(name, str(a)))
         elif kind == "error":
             self._engine_state[name] = "error"
-            self._engine_msg = f"{name}: {tr_safe(str(a), name=name)}"
+            self._engine_msg = lambda: f"{name}: {tr_safe(str(a), name=name)}"
             log.warning("engine %s update failed: %s", name, b)
         self._render_engines()
 
@@ -777,7 +809,7 @@ class AboutPage(QWidget):
         self.btn_update_engines.setEnabled(bool(pending) and not working and has_updater)
         self.btn_update_engines.setText(
             tr("update.btn_update_n_engines", count=len(pending)) if pending else tr("update.btn_update_all_engines"))
-        self.engine_status.setText(self._engine_msg or tr("update.engines_hint"))
+        self.engine_status.setText(self._engine_msg() if self._engine_msg else tr("update.engines_hint"))
 
     # ===================================================================== misc
     def _open_logs(self) -> None:
@@ -817,8 +849,6 @@ class AboutPage(QWidget):
         self.license.setText(tr("about.license"))
         self.btn_logs.setText(tr("about.btn_open_logs"))
         self.btn_github.setText(tr("about.github"))
-        if self._app_state == "error":
-            self._app_state = "idle"  # error text was in the old language
         self._render_app()
         self._render_engines()
 

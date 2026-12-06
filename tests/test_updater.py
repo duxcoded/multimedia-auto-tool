@@ -241,7 +241,13 @@ def test_check_app_update_server_error() -> None:
 SETUP_BYTES = b"MZ" + b"\x00" * 300_000
 
 
-def _info(sha_url: str | None = None, digest: str | None = None, data: bytes = SETUP_BYTES) -> updater.ReleaseInfo:
+_AUTO = "auto"
+
+
+def _info(sha_url: str | None = None, digest: str | None = _AUTO, data: bytes = SETUP_BYTES) -> updater.ReleaseInfo:
+    """Release info; *digest* defaults to the correct GitHub digest of *data* (``None`` = no digest)."""
+    if digest == _AUTO:
+        digest = hashlib.sha256(data).hexdigest()
     return updater.ReleaseInfo(
         version="1.1.0", tag="v1.1.0", name="v1.1.0", body="", published_at="",
         asset_name="Multimedia-Auto-Tool-Setup-1.1.0.exe", asset_url="https://example.invalid/setup.exe",
@@ -277,7 +283,7 @@ def test_download_app_rejects_bad_sha256() -> None:
     launched: list[Any] = []
     with pytest.raises(UpdateError) as ei:
         updater.download_and_install_app(_info("https://example.invalid/setup.exe.sha256"), session=s)
-    assert ei.value.key == "update.failed"
+    assert ei.value.key == "update.checksum_mismatch" == updater.KEY_CHECKSUM
     assert "SHA-256 mismatch" in ei.value.raw_log
     assert not (paths.temp_dir() / "Multimedia-Auto-Tool-Setup-1.1.0.exe").exists()
     assert not launched
@@ -287,7 +293,9 @@ def test_download_app_rejects_bad_digest_when_no_sha_file() -> None:
     s = FakeSession({"https://example.invalid/setup.exe": FakeResponse(content=SETUP_BYTES)})
     with pytest.raises(UpdateError) as ei:
         updater.download_and_install_app(_info(digest="f" * 64), launch=False, session=s)
+    assert ei.value.key == "update.checksum_mismatch"
     assert "SHA-256 mismatch" in ei.value.raw_log
+    assert list(paths.temp_dir().iterdir()) == []
 
 
 def test_download_app_cancel_leaves_no_partial_file() -> None:
@@ -813,3 +821,181 @@ def test_app_worker_portable_emits_hint(tmp_path: Path, monkeypatch: pytest.Monk
     w.run()
     assert events == [("update.portable_hint", updater.RELEASES_PAGE)]
     assert w.installer_path is None
+
+
+# ---------------------------------------------------------------------------------------
+# Round 2: fail-closed checksum, temp cleanup, interrupted swaps
+# ---------------------------------------------------------------------------------------
+
+SHA_URL = "https://example.invalid/setup.exe.sha256"
+
+
+def test_listed_sha_file_unreachable_and_no_digest_refuses_before_download() -> None:
+    s = FakeSession({"https://example.invalid/setup.exe": FakeResponse(content=SETUP_BYTES)})  # .sha256 -> 404
+    with pytest.raises(UpdateError) as ei:
+        updater.download_and_install_app(_info(SHA_URL, digest=None), launch=False, session=s)
+    assert ei.value.key == "update.checksum_mismatch"
+    assert "HTTP 404" in ei.value.raw_log
+    assert "https://example.invalid/setup.exe" not in s.calls  # nothing downloaded
+    assert not paths.temp_dir().exists() or list(paths.temp_dir().iterdir()) == []
+
+
+def test_sha_file_without_hash_and_no_digest_refuses() -> None:
+    s = FakeSession({SHA_URL: FakeResponse(content=b"nothing useful here\n"),
+                     "https://example.invalid/setup.exe": FakeResponse(content=SETUP_BYTES)})
+    with pytest.raises(UpdateError) as ei:
+        updater.download_and_install_app(_info(SHA_URL, digest=None), launch=False, session=s)
+    assert ei.value.key == "update.checksum_mismatch" and "does not contain" in ei.value.raw_log
+
+
+def test_no_checksum_at_all_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    launched: list[Any] = []
+    monkeypatch.setattr(updater, "launch_installer", lambda *a, **k: launched.append(a))
+    s = FakeSession({"https://example.invalid/setup.exe": FakeResponse(content=SETUP_BYTES)})
+    with pytest.raises(UpdateError) as ei:
+        updater.download_and_install_app(_info(None, digest=None), session=s)
+    assert ei.value.key == "update.checksum_mismatch" and "publishes no checksum" in ei.value.raw_log
+    assert s.calls == [] and launched == []
+
+
+def test_unreachable_sha_file_falls_back_to_github_digest() -> None:
+    s = FakeSession({SHA_URL: requests.ConnectionError("reset"),
+                     "https://example.invalid/setup.exe": FakeResponse(content=SETUP_BYTES)})
+    path = updater.download_and_install_app(_info(SHA_URL), launch=False, session=s)
+    assert path.read_bytes() == SETUP_BYTES
+
+
+def test_installer_removed_when_launch_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise UpdateError(updater.KEY_FAILED, "cannot start")
+
+    monkeypatch.setattr(updater, "launch_installer", boom)
+    s = FakeSession({"https://example.invalid/setup.exe": FakeResponse(content=SETUP_BYTES)})
+    with pytest.raises(UpdateError):
+        updater.download_and_install_app(_info(), session=s)
+    assert list(paths.temp_dir().iterdir()) == []
+
+
+def test_installer_removed_when_cancelled_after_download() -> None:
+    cancel = threading.Event()
+    s = FakeSession({"https://example.invalid/setup.exe": FakeResponse(content=SETUP_BYTES)})
+    statuses: list[str] = []
+
+    def status(key: str) -> None:
+        statuses.append(key)
+        if key == "update.verifying":
+            cancel.set()
+
+    with pytest.raises(UpdateError) as ei:
+        updater.download_and_install_app(_info(), None, cancel, launch=False, status_cb=status, session=s)
+    assert ei.value.key == "error.cancelled"
+    assert list(paths.temp_dir().iterdir()) == []
+
+
+def test_review_verify_script_scenario() -> None:
+    """Code Reviewer's repro: .sha256 listed but 404, no digest -> must not leave an installer."""
+    s = FakeSession({"https://x/setup.exe": FakeResponse(content=b"MZ-evil")})
+    info = updater.ReleaseInfo("9.9.9", "v9.9.9", "n", "", "", "Multimedia-Auto-Tool-Setup-9.9.9.exe",
+                               "https://x/setup.exe", 7, "https://x/setup.exe.sha256", None)
+    with pytest.raises(UpdateError):
+        updater.download_and_install_app(info, launch=False, session=s)
+    assert not (paths.temp_dir() / "Multimedia-Auto-Tool-Setup-9.9.9.exe").exists()
+
+
+def test_update_engine_removes_work_dir_on_failure(fake_verify: list) -> None:
+    routes = _engine_routes()
+    routes["https://example.invalid/deno.zip"] = FakeResponse(content=_zip({"deno.exe": b"NEW-DENX"}))
+    with pytest.raises(UpdateError) as ei:
+        updater.update_engine("deno", session=FakeSession(routes))
+    assert ei.value.key == "update.checksum_mismatch"
+    assert not list(paths.temp_dir().glob("engine-*"))
+
+
+def test_update_engine_removes_work_dir_on_cancel(fake_verify: list) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(UpdateError) as ei:
+        updater.update_engine("deno", None, cancel, session=FakeSession(_engine_routes()))
+    assert ei.value.key == "error.cancelled"
+    assert not list(paths.temp_dir().glob("engine-*"))
+
+
+def _temp_files(names: list[str]) -> Path:
+    tmp = paths.temp_dir()
+    tmp.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        (tmp / n).write_bytes(b"x")
+    return tmp
+
+
+def test_cleanup_temp_removes_applied_installers_and_engine_dirs() -> None:
+    tmp = _temp_files([
+        "Multimedia-Auto-Tool-Setup-0.9.0.exe",
+        "Multimedia-Auto-Tool-Setup-1.0.0.exe",
+        "Multimedia-Auto-Tool-Setup-1.0.0.exe.sha256",
+        "Multimedia-Auto-Tool-Setup-1.1.0.exe",          # newer than running app: kept
+        "Multimedia-Auto-Tool-Setup-1.1.0.exe.part",     # partial: always removed
+        "Multimedia-Auto-Tool-Setup-1.1.0-rc.1.exe",     # 1.1.0-rc.1 > 1.0.0: kept
+        "unrelated.txt",
+    ])
+    (tmp / "engine-deno-abc123" / "staged").mkdir(parents=True)
+    (tmp / "engine-deno-abc123" / "staged" / "deno.exe").write_bytes(b"x")
+    updater.cleanup_temp("1.0.0")
+    assert sorted(p.name for p in tmp.iterdir()) == [
+        "Multimedia-Auto-Tool-Setup-1.1.0-rc.1.exe",
+        "Multimedia-Auto-Tool-Setup-1.1.0.exe",
+        "unrelated.txt",
+    ]
+
+
+def test_cleanup_temp_defaults_to_running_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(updater, "app_version", lambda: "2.0.0")
+    tmp = _temp_files(["Multimedia-Auto-Tool-Setup-2.0.0.exe", "Multimedia-Auto-Tool-Setup-2.0.1.exe"])
+    updater.cleanup_temp()
+    assert [p.name for p in tmp.iterdir()] == ["Multimedia-Auto-Tool-Setup-2.0.1.exe"]
+
+
+def test_cleanup_temp_missing_folder_and_locked_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    updater.cleanup_temp("1.0.0")  # no temp dir yet: no error
+    tmp = _temp_files(["Multimedia-Auto-Tool-Setup-1.0.0.exe"])
+    real_unlink = Path.unlink
+
+    def locked(self: Path, missing_ok: bool = False) -> None:
+        if self.name.endswith(".exe"):
+            raise PermissionError(32, "in use")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    updater.cleanup_temp("1.0.0")  # must not raise
+    assert (tmp / "Multimedia-Auto-Tool-Setup-1.0.0.exe").exists()
+
+
+def test_cleanup_stale_backups_deletes_old_when_main_exists() -> None:
+    b = paths.bin_dir()
+    b.mkdir(parents=True)
+    (b / "deno.exe").write_bytes(b"NEW")
+    (b / "deno.exe.1733000000000.old").write_bytes(b"OLD")
+    (b / "ffmpeg.exe.new").write_bytes(b"half")
+    updater.cleanup_stale_backups(b)
+    assert sorted(p.name for p in b.iterdir()) == ["deno.exe"]
+    assert (b / "deno.exe").read_bytes() == b"NEW"
+
+
+def test_cleanup_stale_backups_restores_old_when_main_missing() -> None:
+    b = paths.bin_dir()
+    b.mkdir(parents=True)
+    (b / "ffmpeg.exe.1733000000000.old").write_bytes(b"OLDER")
+    (b / "ffmpeg.exe.1733000000999.old").write_bytes(b"NEWEST-BACKUP")
+    (b / "yt-dlp.exe.old").write_bytes(b"YT")
+    updater.cleanup_stale_backups(b)
+    assert sorted(p.name for p in b.iterdir()) == ["ffmpeg.exe", "yt-dlp.exe"]
+    assert (b / "ffmpeg.exe").read_bytes() == b"NEWEST-BACKUP"
+    assert (b / "yt-dlp.exe").read_bytes() == b"YT"
+
+
+def test_cleanup_temp_restores_interrupted_engine_swap() -> None:
+    b = paths.bin_dir()
+    b.mkdir(parents=True)
+    (b / "deno.exe.1733000000000.old").write_bytes(b"OLD")
+    updater.cleanup_temp("1.0.0")
+    assert (b / "deno.exe").read_bytes() == b"OLD"

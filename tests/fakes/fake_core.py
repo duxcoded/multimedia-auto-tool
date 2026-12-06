@@ -391,6 +391,9 @@ class FakeUpdater:
         self.KEY_PORTABLE = "update.portable_hint"
         self.block = threading.Event()  # set() by default -> never blocks
         self.block.set()
+        self.engine_block = threading.Event()  # same, for check_engine_updates / update_engine
+        self.engine_block.set()
+        self.cleanup_versions: list[str | None] = []
 
     @staticmethod
     def sample_release(version: str = "1.1.0") -> ReleaseInfo:
@@ -426,6 +429,7 @@ class FakeUpdater:
 
     def check_engine_updates(self) -> dict[str, tuple[str | None, str]]:
         self.calls.append("check_engine_updates")
+        self.engine_block.wait(10)
         return dict(self.engine_result)
 
     @staticmethod
@@ -449,6 +453,10 @@ class FakeUpdater:
     def is_portable(self) -> bool:
         return self.portable
 
+    def cleanup_temp(self, current_version: str | None = None) -> None:
+        self.calls.append("cleanup_temp")
+        self.cleanup_versions.append(current_version)
+
     @staticmethod
     def release_page_url(info: ReleaseInfo | None = None) -> str:
         url = getattr(info, "html_url", "") or ""
@@ -458,6 +466,9 @@ class FakeUpdater:
         self.calls.append(f"update_engine:{name}")
         if is_busy is not None and is_busy():
             raise UpdateError("update.engines_busy", "busy")
+        self.engine_block.wait(10)
+        if cancel is not None and cancel.is_set():
+            raise UpdateError("error.cancelled", "cancelled")
         if progress_cb:
             progress_cb(50, 100)
             progress_cb(100, 100)

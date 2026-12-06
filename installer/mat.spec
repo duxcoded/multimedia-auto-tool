@@ -6,8 +6,11 @@ Build (scripts/build.ps1 does this, with work/dist paths on a local drive):
 
 Output: <distpath>/MultimediaAutoTool/MultimediaAutoTool.exe + _internal/
     _internal/resources/{i18n,styles,icons}   <- src/mat/resources  (paths.resource_root())
-Engines are NOT bundled here; the installer / portable zip put them in <app>/engines and
-engines.bootstrap_from_bundle() copies them to %LOCALAPPDATA%/MultimediaAutoTool/bin.
+Engines are NOT bundled here. Setup.exe installs them straight into
+%LOCALAPPDATA%/MultimediaAutoTool/bin (the only copy; installer/setup.iss); the portable zip ships them in
+<exe dir>/engines, used in place (engines.portable_engines_dir()). Third-party licenses go to <app>/licenses
+(scripts/gen_notices.py), not into this bundle. Prerelease VERSION (1.1.0-rc.1) -> FileVersion 1.1.0.0,
+ProductVersion keeps the full string.
 
 Size control: every PySide6 module that the source tree does not import is excluded (the list is
 computed by scanning src/mat for "PySide6.QtXxx"), plus a few DLLs/plugins a Widgets app never loads.

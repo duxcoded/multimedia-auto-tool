@@ -8,11 +8,16 @@
     to <repo>\dist:
         Multimedia-Auto-Tool-Setup-<ver>.exe        (+ .sha256)
         Multimedia-Auto-Tool-<ver>-portable.zip     (+ .sha256)
+        ffmpeg-source-<commit>.tar.gz               (+ .sha256, only with -WithFfmpegSource)
     The script stops at the first failing step (ErrorActionPreference=Stop + $LASTEXITCODE checks).
 
 .PARAMETER FetchEngines
     Run scripts\fetch_engines.py first (downloads yt-dlp / ffmpeg / ffprobe / deno into build\engines).
     Without it, build\engines must already contain the four executables.
+.PARAMETER WithFfmpegSource
+    Also download the FFmpeg source tarball of the bundled ffmpeg.exe commit (GPL-3.0 corresponding
+    source) into dist\ffmpeg-source-<commit>.tar.gz (+ .sha256) and say so in THIRD-PARTY-NOTICES.md.
+    Off by default (network + ~20 MB); release.yml always passes it.
 .PARAMETER RunTests
     Run "pytest -q" before building.
 .PARAMETER Python
@@ -31,6 +36,7 @@
 param(
     [switch]$FetchEngines,
     [switch]$RunTests,
+    [switch]$WithFfmpegSource,
     [string]$Python = "",
     [string]$ISCC = "",
     [string]$WorkRoot = (Join-Path $env:LOCALAPPDATA "mat-build")
@@ -42,6 +48,9 @@ $ProgressPreference = "SilentlyContinue"
 
 $Repo = Split-Path -Parent $PSScriptRoot
 $Version = (Get-Content -Raw -LiteralPath (Join-Path $Repo "VERSION")).Trim()
+# Numeric part for Windows version resources (1.1.0-rc.1 -> 1.1.0); setup.iss VersionInfoVersion needs it.
+if ($Version -notmatch '^(\d+\.\d+\.\d+)') { throw "VERSION '$Version' does not start with x.y.z" }
+$VersionNum = $Matches[1]
 $EnginesSrc = Join-Path $Repo "build\engines"
 $DistDir = Join-Path $Repo "dist"
 $EngineFiles = @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "deno.exe")
@@ -178,10 +187,24 @@ try {
         }
     }
 
+    $FfmpegSrcDir = Join-Path $WorkRoot "ffmpeg-source"
+    $FfmpegSrcName = ""
+    if ($WithFfmpegSource) {
+        Invoke-Step "FFmpeg source tarball (GPL)" {
+            Invoke-Native $py @((Join-Path $Repo "scripts\fetch_ffmpeg_source.py"), "--engines", $EnginesLocal, "--out", $FfmpegSrcDir)
+            $tar = @(Get-ChildItem -LiteralPath $FfmpegSrcDir -Filter "ffmpeg-source-*.tar.gz")
+            if ($tar.Count -ne 1) { throw "expected one ffmpeg-source-*.tar.gz in $FfmpegSrcDir, found $($tar.Count)" }
+            $script:FfmpegSrcName = $tar[0].Name
+        }
+        $FfmpegSrcName = $script:FfmpegSrcName
+    }
+
     Invoke-Step "Stage licenses + THIRD-PARTY-NOTICES.md" {
         # installer\licenses + repo LICENSE, notices rendered with the bundled Python/package versions
         # and the engine versions in versions.json. Shipped as <app>\licenses (Setup and portable zip).
-        Invoke-Native $py @((Join-Path $Repo "scripts\gen_notices.py"), "--out", $LicensesLocal, "--engines", $EnginesLocal)
+        $noticeArgs = @((Join-Path $Repo "scripts\gen_notices.py"), "--out", $LicensesLocal, "--engines", $EnginesLocal)
+        if ($FfmpegSrcName) { $noticeArgs += @("--ffmpeg-source", $FfmpegSrcName) }
+        Invoke-Native $py $noticeArgs
     }
 
     Invoke-Step "PyInstaller" {
@@ -217,6 +240,7 @@ try {
         New-Item -ItemType Directory -Force -Path $Out | Out-Null
         Invoke-Native $iscc @("/Qp",
             "/DAppVersion=$Version",
+            "/DAppVersionNum=$VersionNum",
             "/DSourceDir=$(Join-Path $PyiDist $AppFolder)",
             "/DEnginesDir=$EnginesLocal",
             "/DLicensesDir=$LicensesLocal",
@@ -258,11 +282,19 @@ try {
         foreach ($f in @($SetupName, $ZipName)) { Write-Sha256File (Join-Path $Out $f) | Out-Null }
         New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
         Get-ChildItem -LiteralPath $DistDir -Filter "Multimedia-Auto-Tool-*" | Remove-Item -Force
+        Get-ChildItem -LiteralPath $DistDir -Filter "ffmpeg-source-*" | Remove-Item -Force
         foreach ($f in @($SetupName, "$SetupName.sha256", $ZipName, "$ZipName.sha256")) {
             Copy-Item -LiteralPath (Join-Path $Out $f) -Destination $DistDir -Force
         }
+        $verify = @($SetupName, $ZipName)
+        if ($FfmpegSrcName) {
+            foreach ($f in @($FfmpegSrcName, "$FfmpegSrcName.sha256")) {
+                Copy-Item -LiteralPath (Join-Path $FfmpegSrcDir $f) -Destination $DistDir -Force
+            }
+            $verify += $FfmpegSrcName
+        }
         # verify the copies on the (possibly slow / synced) repo drive
-        foreach ($f in @($SetupName, $ZipName)) {
+        foreach ($f in $verify) {
             $expected = ((Get-Content -Raw -LiteralPath (Join-Path $DistDir "$f.sha256")) -split "\s+")[0]
             $actual = (Get-FileHash -LiteralPath (Join-Path $DistDir $f) -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($expected -ne $actual) { throw "checksum mismatch after copy: $f" }
@@ -272,7 +304,8 @@ try {
     $total.Stop()
     Write-Host ""
     Write-Host "Artifacts in ${DistDir}:" -ForegroundColor Green
-    Get-ChildItem -LiteralPath $DistDir -Filter "Multimedia-Auto-Tool-*" | Sort-Object Name | ForEach-Object {
+    Get-ChildItem -LiteralPath $DistDir | Where-Object { $_.Name -like "Multimedia-Auto-Tool-*" -or $_.Name -like "ffmpeg-source-*" } |
+        Sort-Object Name | ForEach-Object {
         Write-Host ("  {0,-48} {1,10}" -f $_.Name, (Format-Size $_.Length))
     }
     Write-Host ""

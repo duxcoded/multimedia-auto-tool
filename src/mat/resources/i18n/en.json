@@ -29,6 +29,7 @@
   "common.clear_finished": "Clear finished",
   "common.close": "Close",
   "common.confirm_quit_busy": "Some downloads or conversions are still running. Quit and cancel them?",
+  "common.confirm_quit_updating": "An update is still downloading or installing. Quit anyway? The update will be cancelled.",
   "common.copied": "Copied to clipboard",
   "common.keep": "Keep original",
   "common.loading": "Loading...",

@@ -1,7 +1,7 @@
 ﻿; Inno Setup 6 script - Multimedia Auto Tool (per-user, no admin).
 ;
 ; Normally compiled by scripts/build.ps1:
-;   ISCC.exe installer\setup.iss /DSourceDir=<pyinstaller dist>\MultimediaAutoTool /DEnginesDir=<repo>\build\engines
+;   ISCC.exe installer\setup.iss /DAppVersion=<ver> /DAppVersionNum=<x.y.z> /DSourceDir=<pyinstaller dist>\MultimediaAutoTool /DEnginesDir=<repo>\build\engines
 ;            /DLicensesDir=<scripts\gen_notices.py output> /DOutputDir=<dir>
 ; Defaults below let it compile from the repo layout as well. The version comes from the repo-root VERSION file.
 ;
@@ -29,6 +29,17 @@
   #define AppVersion Trim(FileRead(VersionFile))
   #expr FileClose(VersionFile)
 #endif
+#ifndef AppVersionNum
+  ; Numeric x.y.z for the Windows version resource: "1.1.0-rc.1" / "1.1.0+build.5" -> "1.1.0"
+  ; (VersionInfoVersion rejects anything but digits and dots). build.ps1 passes it explicitly.
+  #define AppVersionNum AppVersion
+  #if Pos("+", AppVersionNum) > 0
+    #define AppVersionNum Copy(AppVersionNum, 1, Pos("+", AppVersionNum) - 1)
+  #endif
+  #if Pos("-", AppVersionNum) > 0
+    #define AppVersionNum Copy(AppVersionNum, 1, Pos("-", AppVersionNum) - 1)
+  #endif
+#endif
 #ifndef SourceDir
   #define SourceDir AddBackslash(SourcePath) + "..\build\pyinstaller\dist\MultimediaAutoTool"
 #endif
@@ -54,7 +65,8 @@ AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
 AppCopyright=© 2026 {#AppPublisher}
-VersionInfoVersion={#AppVersion}.0
+VersionInfoVersion={#AppVersionNum}.0
+VersionInfoProductTextVersion={#AppVersion}
 VersionInfoCompany={#AppPublisher}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} Setup

@@ -8,7 +8,8 @@ App
     the tag with :func:`mat.core.version.app_version`, pick the asset
     ``Multimedia-Auto-Tool-Setup-<ver>.exe``. ``download_and_install_app()`` streams it into
     ``paths.temp_dir()``, verifies SHA-256 (``<asset>.sha256`` release asset and/or the
-    GitHub ``digest`` field), then starts the installer **detached** with
+    GitHub ``digest`` field; fail-closed: no obtainable checksum -> ``update.checksum_mismatch``, nothing
+    is installed), then starts the installer **detached** with
     ``/SILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /RELAUNCH``; the caller must
     quit the app right after. A missing repository / no release (HTTP 404) means
     "up to date", never an exception. A portable copy (``portable.txt`` next to the exe,
@@ -122,6 +123,8 @@ KEY_DISK_FULL = "error.disk_full"
 KEY_FAILED = "update.failed"
 KEY_BUSY = "update.engines_busy"
 KEY_PORTABLE = "update.portable_hint"
+KEY_CHECKSUM = "update.checksum_mismatch"
+"""App installer could not be verified: SHA-256 differs, or no checksum could be obtained (fail-closed)."""
 """Raised (as :class:`UpdateError`) instead of downloading Setup in a portable copy; its ``raw_log``
 holds the release page URL for the UI to open (also :func:`release_page_url`)."""
 # Status keys emitted by AppUpdateWorker.status_changed
@@ -478,26 +481,80 @@ def check_app_update(current: str | None = None, session: requests.Session | Non
     return info
 
 
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:  # locked (antivirus scan, still running): next cleanup_temp() retries
+        log.info("updater: cannot delete %s: %s", path, exc)
+
+
 def _cleanup_old_installers(folder: Path, keep: str) -> None:
     for p in folder.glob(f"{APP_ASSET_PREFIX}*.exe*"):
         if p.name != keep:
-            try:
-                p.unlink()
-            except OSError:
-                pass
+            _unlink_quietly(p)
 
 
-def expected_app_sha256(info: ReleaseInfo, session: requests.Session) -> str | None:
-    """SHA-256 from the ``.sha256`` asset (preferred) or GitHub's digest; ``None`` if neither."""
+_INSTALLER_FILE = re.compile(
+    re.escape(APP_ASSET_PREFIX) + r"(?P<ver>.+?)\.exe(?P<suffix>\.sha256|\.part|\.sha256\.part)?$", re.IGNORECASE
+)
+
+
+def cleanup_temp(current_version: str | None = None) -> None:
+    """Remove updater leftovers; call once at start-up (before any update runs). Never raises.
+
+    In ``paths.temp_dir()``: every ``engine-*`` work folder (an interrupted engine update),
+    every ``*.part`` download, and ``Multimedia-Auto-Tool-Setup-<ver>.exe`` (+ ``.sha256``) whose
+    version is <= *current_version* (default: the running app's version) - i.e. installers that
+    have already been applied. Newer installers are kept. Files that are locked are skipped.
+    Also runs :func:`cleanup_stale_backups` on ``paths.bin_dir()`` (restores an engine whose
+    swap was interrupted).
+    """
+    try:
+        current = current_version or app_version()
+        folder = paths.temp_dir()
+        if folder.is_dir():
+            for p in folder.glob("engine-*"):
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    _unlink_quietly(p)
+            for p in folder.glob(f"{APP_ASSET_PREFIX}*"):
+                m = _INSTALLER_FILE.match(p.name)
+                if not m or not p.is_file():
+                    continue
+                partial = (m.group("suffix") or "").endswith(".part")
+                if partial or compare_versions(m.group("ver"), current) <= 0:
+                    _unlink_quietly(p)
+        bin_dir = paths.bin_dir()
+        if bin_dir.is_dir():
+            cleanup_stale_backups(bin_dir)
+    except Exception:  # noqa: BLE001 - housekeeping must never break start-up
+        log.exception("updater: cleanup_temp failed")
+
+
+def expected_app_sha256(info: ReleaseInfo, session: requests.Session) -> str:
+    """SHA-256 the installer must have: the ``.sha256`` asset (preferred) or GitHub's ``digest``.
+
+    Fail-closed: raises ``UpdateError("update.checksum_mismatch")`` when no checksum can be
+    obtained - the ``.sha256`` asset is listed but cannot be fetched / parsed and the release has
+    no ``digest``, or the release publishes neither. An unverified Setup.exe is never installed.
+    """
+    problems: list[str] = []
     if info.sha256_url:
         try:
             parsed = parse_sha256_text(_fetch_text(session, info.sha256_url), info.asset_name)
             if parsed:
                 return parsed
-            log.warning("updater: %s does not contain a SHA-256", info.sha256_url)
+            problems.append(f"{info.sha256_url} does not contain a SHA-256 for {info.asset_name}")
         except UpdateError as exc:
-            log.warning("updater: cannot fetch checksum: %s", exc)
-    return info.sha256
+            problems.append(f"cannot fetch {info.sha256_url}: {exc.raw_log or exc.key}")
+    if info.sha256:
+        if problems:
+            log.warning("updater: %s; using the GitHub digest instead", "; ".join(problems))
+        return info.sha256
+    if not problems:
+        problems.append(f"release {info.tag} publishes no checksum (.sha256 asset or GitHub digest)")
+    raise UpdateError(KEY_CHECKSUM, "refusing to install an unverified installer: " + "; ".join(problems))
 
 
 def portable_marker_path() -> Path:
@@ -567,25 +624,27 @@ def download_and_install_app(
     _cleanup_old_installers(folder, keep=info.asset_name)
     dest = folder / info.asset_name
 
-    expected = expected_app_sha256(info, s)
-    if status_cb:
-        status_cb(STATUS_DOWNLOADING)
-    actual = _download(s, info.asset_url, dest, progress_cb, cancel, info.asset_size or None)
-
-    if status_cb:
-        status_cb(STATUS_VERIFYING)
-    if expected and actual.lower() != expected.lower():
-        dest.unlink(missing_ok=True)
-        raise UpdateError(KEY_FAILED, f"SHA-256 mismatch for {info.asset_name}: expected {expected}, got {actual}")
-    if not expected:
-        log.warning("updater: release %s has no checksum; installing unverified download", info.tag)
-    if cancel is not None and cancel.is_set():
-        raise UpdateError(KEY_CANCELLED, "cancelled by user")
-
-    if launch:
+    expected = expected_app_sha256(info, s)  # before downloading: no checksum -> no download
+    try:
         if status_cb:
-            status_cb(STATUS_INSTALLING)
-        launch_installer(dest)
+            status_cb(STATUS_DOWNLOADING)
+        actual = _download(s, info.asset_url, dest, progress_cb, cancel, info.asset_size or None)
+
+        if status_cb:
+            status_cb(STATUS_VERIFYING)
+        if actual.lower() != expected.lower():
+            raise UpdateError(KEY_CHECKSUM, f"SHA-256 mismatch for {info.asset_name}: expected {expected}, got {actual}")
+        if cancel is not None and cancel.is_set():
+            raise UpdateError(KEY_CANCELLED, "cancelled by user")
+
+        if launch:
+            if status_cb:
+                status_cb(STATUS_INSTALLING)
+            launch_installer(dest)
+    except BaseException:
+        # Error / cancel: never leave a (possibly unverified) installer behind.
+        _unlink_quietly(dest)
+        raise
     return dest
 
 
@@ -736,15 +795,35 @@ def _move_into(src: Path, dst: Path) -> None:
     os.replace(tmp, dst)
 
 
+_BACKUP_FILE = re.compile(r"^(?P<main>.+?)(?:\.(?P<stamp>\d+))?\.old$")
+
+
 def cleanup_stale_backups(folder: Path | None = None) -> None:
-    """Delete ``*.old`` / ``*.new`` leftovers from an earlier swap (they may still be locked)."""
+    """Tidy ``*.old`` / ``*.new`` leftovers of an earlier swap in *folder* (default ``bin_dir``).
+
+    ``<exe>.<stamp>.old`` is deleted only when ``<exe>`` exists; if the main file is missing
+    (swap interrupted between the two renames) the newest backup is renamed back to ``<exe>``
+    instead. ``*.new`` (half-finished cross-volume copy) is always deleted. Locked files are
+    skipped and retried next time.
+    """
     folder = folder or paths.bin_dir()
-    for pattern in ("*.old", "*.new"):
-        for p in folder.glob(pattern):
+    olds: list[tuple[int, Path, Path]] = []
+    for p in folder.glob("*.old"):
+        m = _BACKUP_FILE.match(p.name)
+        if m:
+            olds.append((int(m.group("stamp") or 0), p, folder / m.group("main")))
+    for _stamp, backup, main in sorted(olds, key=lambda x: x[0], reverse=True):  # newest first
+        if not main.exists():
             try:
-                p.unlink()
-            except OSError:
-                pass
+                os.replace(backup, main)
+                log.warning("updater: restored %s from interrupted swap (%s)", main.name, backup.name)
+                engines.invalidate_cache()
+            except OSError as exc:
+                log.error("updater: cannot restore %s from %s: %s", main, backup, exc)
+            continue
+        _unlink_quietly(backup)
+    for p in folder.glob("*.new"):
+        _unlink_quietly(p)
 
 
 def replace_files_atomic(pairs: Mapping[Path, Path]) -> None:
@@ -818,7 +897,7 @@ def update_engine(
         sha = _download(s, asset["browser_download_url"], archive, progress_cb, cancel, int(asset.get("size") or 0) or None)
         expected = asset_digest(asset)
         if expected and sha != expected:
-            raise UpdateError(KEY_FAILED, f"SHA-256 mismatch for {asset['name']}: expected {expected}, got {sha}")
+            raise UpdateError(KEY_CHECKSUM, f"SHA-256 mismatch for {asset['name']}: expected {expected}, got {sha}")
 
         files = stage_engine_files(name, archive, work / "staged")
         if cancel is not None and cancel.is_set():

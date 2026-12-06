@@ -12,6 +12,7 @@ class UiBus(QObject):
     navigate = Signal(str)  # "download" | "convert" | "settings" | "about"
     engines_changed = Signal()  # engines updated / installed
     engine_updates = Signal(object)  # list[str]: engines worth the red dot (force=False rule)
+    quit_for_update = Signal()  # Setup launched: quit now, no confirmation dialog
 
 
 _instance: UiBus | None = None
