@@ -183,7 +183,7 @@ def test_fixture_progress_and_status_sequence() -> None:
     assert overall, "fixture must contain progress lines"
     assert overall == sorted(overall), "overall progress must not go backwards across video+audio parts"
     assert overall[-1] == pytest.approx(100.0)
-    assert any(abs(o - 50.0) < 1e-6 for o in overall)  # video part (finished) fills exactly the first half
+    assert any(abs(o - 90.0) < 1e-6 for o in overall)  # finished video part = 90 % (it is most of the bytes)
     assert statuses[0] == "download.status.downloading"
     assert "download.status.merging" in statuses
     assert statuses[-1] == "download.status.postprocess"
@@ -815,9 +815,9 @@ def test_qa_f1_hls_progress_real_log(monkeypatch: pytest.MonkeyPatch) -> None:
     job, seen = _replay(monkeypatch, text)
     pcts = [p for p, _, _ in seen]
     assert pcts == sorted(pcts), "progress went backwards"
-    assert pcts[0] < 3 and max(pcts[:20]) < 10, pcts[:20]  # no jump to 50 % on the first video lines
+    assert pcts[0] < 3 and max(pcts[:20]) < 18, pcts[:20]  # no jump on the first video lines (video = 0..90 %)
     video = pcts[: video_lines - 1]  # the fragment-0 manifest line is skipped
-    assert max(video[:-2]) < 50 and video[-1] == 50.0  # video = first half; "43/42" + "finished" close it
+    assert max(video[:-2]) < 90 and video[-1] == 90.0  # video = 0..90 %; "43/42" + "finished" close it
     assert len({round(p, 1) for p in video}) >= 8  # moves fragment by fragment (fixture keeps frags 1-6, 41-43)
     assert pcts[-1] == 100.0
     assert "B/s" in seen[0][1] and not seen[0][1].startswith("573")  # manifest line's speed not shown
@@ -870,3 +870,15 @@ def test_qa_f2_facebook_login_real_message() -> None:
 )
 def test_qa_f2_specific_causes_beat_engine_outdated(line: str, key: str) -> None:
     assert dl.classify_error(line) == key
+
+
+def test_r2_progress_weights_video_part() -> None:
+    """QA round 2 n1: video 0..90 %, audio 90..100 % (was 50/50, the bar sat at 50 % for most of the time)."""
+    tr = dl._ProgressTracker()
+    tr.on_line("[info] abc: Downloading 1 format(s): 248+251")
+    tr.on_line("[download] Destination: C:/o/x.f248.webm")
+    assert tr.overall(50) == pytest.approx(45.0)
+    assert tr.overall(100) == pytest.approx(90.0)
+    tr.on_line("[download] Destination: C:/o/x.f251.webm")
+    assert tr.overall(50) == pytest.approx(95.0)
+    assert tr.overall(100) == pytest.approx(100.0)

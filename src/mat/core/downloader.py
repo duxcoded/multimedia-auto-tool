@@ -1118,12 +1118,25 @@ class _ProgressTracker:
                 self.skipping = False
                 self.part_idx = min(self.part_idx + 1, self.parts - 1)
 
+    # Our selectors put the video first ("bv*+ba"). The video stream is usually ~95 % of the bytes, so an even
+    # split made the bar crawl to 50 % and then jump to 100 % during the short audio part (QA round 2, n1).
+    FIRST_PART_WEIGHT = 0.9
+
+    def _part_span(self, idx: int) -> tuple[float, float]:
+        """(start, width) of part ``idx`` inside one item, as fractions of the item."""
+        if self.parts <= 1:
+            return 0.0, 1.0
+        rest = (1.0 - self.FIRST_PART_WEIGHT) / (self.parts - 1)
+        if idx == 0:
+            return 0.0, self.FIRST_PART_WEIGHT
+        return self.FIRST_PART_WEIGHT + rest * (idx - 1), rest
+
     def overall(self, part_pct: float) -> float:
         """Overall % for a progress line. Lines of a subtitle/thumbnail download do not move it."""
         if self.skipping:
             return self.best
-        idx = max(0, self.part_idx)
-        in_item = (idx + part_pct / 100.0) / self.parts
+        start, width = self._part_span(max(0, self.part_idx))
+        in_item = start + width * part_pct / 100.0
         value = max(0.0, min(100.0, ((self.item - 1) + in_item) * 100.0 / self.items))
         self.best = max(self.best, value)
         return self.best

@@ -4,6 +4,7 @@ spinner, banner, badge, combo helpers and text formatting."""
 from __future__ import annotations
 
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFontMetrics,
+    QFontMetricsF,
     QIcon,
     QPainter,
     QPen,
@@ -571,7 +573,10 @@ class ClampedLabel(QLabel):
 
     def _height(self) -> int:
         m = self.contentsMargins()
-        return QFontMetrics(self.font()).lineSpacing() * max(1, len(self._lines)) + m.top() + m.bottom()
+        # QFontMetricsF + ceil: the integer lineSpacing() is rounded down per line at 125/150 % scaling, so the
+        # last of 3 lines lost its bottom pixels (QA round 2, n2).
+        lines = max(1, len(self._lines))
+        return math.ceil(QFontMetricsF(self.font()).lineSpacing() * lines) + 1 + m.top() + m.bottom()
 
     def _refresh(self) -> None:
         fm = QFontMetrics(self.font())

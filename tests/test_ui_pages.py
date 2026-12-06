@@ -659,7 +659,7 @@ def test_long_job_name_does_not_resize_window(win: QWidget, tmp_path: Path) -> N
 
 
 def test_preview_title_is_clamped_to_two_whole_lines(win: QWidget, fake: FakeBackend) -> None:
-    from PySide6.QtGui import QFontMetrics
+    from PySide6.QtGui import QFontMetrics, QFontMetricsF
 
     dp = win.download_page
     url = "https://www.youtube.com/watch?v=dM9oozHmNPc"
@@ -672,7 +672,8 @@ def test_preview_title_is_clamped_to_two_whole_lines(win: QWidget, fake: FakeBac
     lbl = dp.preview_title
     lines = lbl.shown_lines()
     assert len(lines) == 2 and lines[-1].endswith("…")
-    assert lbl.height() == QFontMetrics(lbl.font()).lineSpacing() * 2  # no half-visible third line
+    spacing = QFontMetricsF(lbl.font()).lineSpacing()
+    assert spacing * 2 <= lbl.height() < QFontMetrics(lbl.font()).lineSpacing() * 2.5  # 2 whole lines, no 3rd
     assert lbl.toolTip() == title
     fake.media[url] = make_media_info(url, title="Short", duration=10)
     dp.btn_analyze.click()
@@ -830,3 +831,45 @@ def test_convert_quality_slider_is_persisted(win: QWidget) -> None:
     cp.quality.setValue(80)
     assert settings.current().convert_quality == 80
     assert settings.load().convert_quality == 80  # saved to disk
+
+
+def test_r2_silent_engine_check_failure_reenables_buttons(win: QWidget, fake: FakeBackend) -> None:
+    """QA round 2 N4: a failed start-up (silent) engine check left "Check engines" disabled for good."""
+    ap = win.about_page
+    fake.updater.fail_engine_check = "error.network"
+    try:
+        ap.check_engines_silent()
+        assert wait_until(lambda: ap._engine_task is None)  # noqa: SLF001
+        pump()
+        assert ap.btn_check_engines.isEnabled()
+        assert not ap.engine_spinner.spinning
+        assert i18n.tr("error.network") not in ap.engine_status.text()  # still silent: no error text
+        fake.updater.fail_engine_check = None
+        fake.updater.calls.clear()
+        ap.btn_check_engines.click()
+        assert wait_until(lambda: ap._engine_task is None and "check_engine_updates" in fake.updater.calls)  # noqa: SLF001
+    finally:
+        fake.updater.fail_engine_check = None
+
+
+def test_r2_analyze_error_follows_language_switch(win: QWidget, fake: FakeBackend) -> None:
+    """QA round 2 n3: the error next to "Analyze" stayed in the old language after a switch."""
+    dp = win.download_page
+    translator = i18n.translator()
+    fake.probe_error = "error.login_required"
+    try:
+        dp.url_edit.setPlainText("https://www.facebook.com/reel/999999999999999")
+        dp.btn_analyze.click()
+        assert wait_until(lambda: dp.analyze_status.text() != i18n.tr("download.analyzing")
+                          and bool(dp.analyze_status.text()))
+        en_text = i18n.tr("error.login_required")
+        translator.load("vi")
+        pump()
+        vi_text = i18n.tr("error.login_required")
+        assert vi_text != en_text
+        shown = dp.analyze_status.full_text() if hasattr(dp.analyze_status, "full_text") else dp.analyze_status.text()
+        assert shown == vi_text
+    finally:
+        fake.probe_error = None
+        translator.load("en")
+        pump()

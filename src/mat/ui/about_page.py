@@ -709,10 +709,9 @@ class AboutPage(QWidget):
         self._engine_task = None
         self.engine_spinner.stop()
         log.info("engine check failed: %s %s", key, raw[:300])
-        if getattr(self, "_engine_silent", False):
-            return  # start-up check: network errors stay silent
-        self._engine_msg = lambda: check_error_text(key, params)
-        self._render_engines()
+        if not getattr(self, "_engine_silent", False):  # start-up check: network errors stay silent
+            self._engine_msg = lambda: check_error_text(key, params)
+        self._render_engines()  # always: re-enables the buttons the running check had disabled (QA round 2, N4)
 
     def pending_engines(self) -> list[str]:
         return [n for n in ENGINE_ROWS if self._engine_state.get(n) in ("outdated", "missing")]

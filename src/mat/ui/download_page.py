@@ -448,6 +448,7 @@ class DownloadPage(QWidget):
         self.spinner.start()
         self.btn_analyze.setEnabled(False)
         set_prop(self.analyze_status, "status", "")
+        self._analyze_text = None
         self.analyze_status.setText(tr("download.analyzing"))
         task.start()
 
@@ -459,7 +460,8 @@ class DownloadPage(QWidget):
         self.spinner.stop()
         self.btn_analyze.setEnabled(self._ready)
         more = len(self._urls()) - 1
-        self.analyze_status.setText(tr("download.analyzed_more", count=more) if more > 0 else "")
+        self._analyze_text = (lambda: tr("download.analyzed_more", count=more)) if more > 0 else None
+        self.analyze_status.setText(self._analyze_text() if self._analyze_text else "")
         self._show_preview(url, info)
 
     @Slot(str, str, object)
@@ -467,7 +469,8 @@ class DownloadPage(QWidget):
         self._probe_task = None
         self.spinner.stop()
         self.btn_analyze.setEnabled(self._ready)
-        text = tr_safe(key, **(params or {}))
+        self._analyze_text = lambda: tr_safe(key, **(params or {}))  # re-translated on language switch (n3)
+        text = self._analyze_text()
         set_prop(self.analyze_status, "status", "error")
         self.analyze_status.setText(text)
         Toast.show_message(self, f"{tr('download.analyze_failed')}: {text}", "error")
@@ -694,6 +697,8 @@ class DownloadPage(QWidget):
         self._retranslate_preview()
         if self._probing():
             self.analyze_status.setText(tr("download.analyzing"))
+        elif getattr(self, "_analyze_text", None) is not None:
+            self.analyze_status.setText(self._analyze_text())
         if self.banner.isVisible() or not getattr(self, "_ready", True):
             self._refresh_readiness()
         self._update_footer_hint()
