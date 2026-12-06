@@ -7,7 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [1.0.0] - 2026-12-03
 
-> Bản phát hành đầu tiên: tải video/audio từ YouTube, Facebook, TikTok và hơn 1000 trang; chuyển đổi video/audio (4K, Lossless, Hi-Res, tăng tốc GPU); cập nhật app và engine bằng một nút; giao diện Việt/Anh, Sáng/Tối/Tự động.
+> Bản phát hành đầu tiên: tải video và âm thanh từ YouTube, Facebook, TikTok và hơn 1000 trang; chuyển đổi video và âm thanh (4K, không suy hao, Hi-Res, tăng tốc GPU); cập nhật ứng dụng và thành phần xử lý bằng một nút; giao diện Việt/Anh, Sáng/Tối/Tự động.
 
 First public release.
 
@@ -34,4 +34,6 @@ First public release.
 - English and Vietnamese UI, switchable instantly without a restart (defaults to the Windows language).
 - Light, Dark and Auto themes; Auto follows the Windows setting live.
 - About page with app version, release date, author, engine versions, update check and log folder shortcut.
-- Per-user Windows installer (no admin rights, English / Vietnamese) and a portable zip, each with a `.sha256` checksum.
+- Per-user Windows installer (no admin rights, English / Vietnamese) that installs a single copy of the engines, and a portable zip that uses its bundled engines in place, each with a `.sha256` checksum.
+- In the portable version, the app update button opens the release page instead of running the installer.
+- Third-party license texts in a `licenses` folder next to the exe, and the matching FFmpeg source code (`ffmpeg-source-<commit>.tar.gz`) attached to every release.
