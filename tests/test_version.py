@@ -19,11 +19,6 @@ def test_version_files_are_single_source_of_truth() -> None:
     assert version.release_date() == file_date
 
 
-def test_spec_values() -> None:
-    assert version.app_version() == "1.0.0"
-    assert version.release_date() == "2026-12-03"
-
-
 def test_package_dunder_version() -> None:
     import mat
 

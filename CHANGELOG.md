@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-06
+
+> Bản sửa lỗi: trình đọc màn hình đọc đúng tên các nút chỉ có biểu tượng (Huỷ, Thử lại, Mở thư mục, Xoá).
+
 ### Fixed
 
 - Screen readers now announce icon-only buttons (Cancel, Retry, Open folder, Remove, Clear) by name instead of just "button".
