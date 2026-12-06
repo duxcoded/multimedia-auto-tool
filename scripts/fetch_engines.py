@@ -5,7 +5,7 @@ Usage:
 
 Sources (all GitHub Releases):
     yt-dlp  -> yt-dlp/yt-dlp         releases/latest        asset yt-dlp.exe
-    ffmpeg  -> BtbN/FFmpeg-Builds    releases/tags/latest   asset ffmpeg-master-latest-win64-gpl.zip
+    ffmpeg  -> FFmpeg-Builds/FFmpeg-Builds (ex BtbN) releases/tags/latest   asset ffmpeg-master-latest-win64-gpl.zip
                (ffmpeg.exe + ffprobe.exe are extracted from <root>/bin/ inside the zip)
     deno    -> denoland/deno         releases/latest        asset deno-x86_64-pc-windows-msvc.zip
 
@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import requests  # noqa: E402
 
 from mat.core import net  # noqa: E402
+from mat.core.updater import ENGINE_SOURCES  # noqa: E402  - single source of truth for repo/endpoint/asset
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DEST = REPO_ROOT / "build" / "engines"
@@ -55,30 +56,19 @@ class Source:
     zip_members: dict[str, str] | None = None  # output exe -> suffix of member path inside zip
 
 
+def _src(name: str, outputs: tuple[str, ...], zip_members: dict[str, str] | None = None) -> Source:
+    repo, release_path, asset = ENGINE_SOURCES[name]
+    return Source(name, repo, release_path, asset, outputs, zip_members)
+
+
 SOURCES: dict[str, Source] = {
-    "yt-dlp": Source(
-        name="yt-dlp",
-        repo="yt-dlp/yt-dlp",
-        release_path="releases/latest",
-        asset="yt-dlp.exe",
-        outputs=("yt-dlp.exe",),
+    "yt-dlp": _src("yt-dlp", ("yt-dlp.exe",)),
+    "ffmpeg": _src(
+        "ffmpeg",
+        ("ffmpeg.exe", "ffprobe.exe"),
+        {"ffmpeg.exe": "/bin/ffmpeg.exe", "ffprobe.exe": "/bin/ffprobe.exe"},
     ),
-    "ffmpeg": Source(
-        name="ffmpeg",
-        repo="BtbN/FFmpeg-Builds",
-        release_path="releases/tags/latest",
-        asset="ffmpeg-master-latest-win64-gpl.zip",
-        outputs=("ffmpeg.exe", "ffprobe.exe"),
-        zip_members={"ffmpeg.exe": "/bin/ffmpeg.exe", "ffprobe.exe": "/bin/ffprobe.exe"},
-    ),
-    "deno": Source(
-        name="deno",
-        repo="denoland/deno",
-        release_path="releases/latest",
-        asset="deno-x86_64-pc-windows-msvc.zip",
-        outputs=("deno.exe",),
-        zip_members={"deno.exe": "deno.exe"},
-    ),
+    "deno": _src("deno", ("deno.exe",), {"deno.exe": "deno.exe"}),
 }
 
 

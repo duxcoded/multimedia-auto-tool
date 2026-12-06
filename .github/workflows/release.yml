@@ -1,0 +1,117 @@
+name: Release
+
+# Push a tag "v<VERSION>" (e.g. v1.0.0) -> build on Windows -> GitHub Release with
+#   Multimedia-Auto-Tool-Setup-<ver>.exe, Multimedia-Auto-Tool-<ver>-portable.zip and their .sha256.
+# The in-app updater (src/mat/core/updater.py) reads releases/latest and these exact asset names.
+# "Run workflow" (workflow_dispatch) builds the same artifacts without publishing a release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+      GITHUB_TOKEN: ${{ github.token }}  # lifts the GitHub API rate limit for fetch_engines.py
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+
+      - name: Tag must match VERSION
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match VERSION file ($version). Bump VERSION first."
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Read VERSION
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: '"VERSION=$((Get-Content VERSION -Raw).Trim())" >> $env:GITHUB_ENV'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+
+      - name: Fetch engines (yt-dlp, ffmpeg, ffprobe, deno)
+        run: python scripts/fetch_engines.py
+
+      - name: Tests
+        run: python -m pytest -q
+
+      - name: Ensure Inno Setup 6
+        run: |
+          $candidates = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after installing Inno Setup" }
+          Write-Host "Using $iscc"
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build installer + portable zip
+        run: ./scripts/build.ps1 -ISCC "$env:ISCC" -WorkRoot "$env:RUNNER_TEMP\mat-build"
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          $lines = Get-Content CHANGELOG.md -Encoding utf8
+          $start = $null
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match "^## \[$([regex]::Escape($env:VERSION))\]") { $start = $i; break }
+          }
+          if ($null -eq $start) { throw "CHANGELOG.md has no '## [$env:VERSION]' section" }
+          $body = New-Object System.Collections.Generic.List[string]
+          for ($j = $start + 1; $j -lt $lines.Count -and $lines[$j] -notmatch '^## \['; $j++) { $body.Add($lines[$j]) }
+          $text = ($body -join "`n").Trim()
+          $text += "`n`n---`nSHA-256 checksums are attached as ``.sha256`` files. Windows 10/11 x64."
+          [System.IO.File]::WriteAllText("$env:RUNNER_TEMP\notes.md", $text, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content "$env:RUNNER_TEMP\notes.md"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: multimedia-auto-tool-${{ env.VERSION }}
+          path: dist/Multimedia-Auto-Tool-*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $files = Get-ChildItem dist -Filter "Multimedia-Auto-Tool-*" | ForEach-Object { $_.FullName }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag exists: replacing assets"
+            gh release upload $tag @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            gh release edit $tag --notes-file "$env:RUNNER_TEMP\notes.md"
+          } else {
+            gh release create $tag @files --verify-tag --title "Multimedia Auto Tool $env:VERSION" --notes-file "$env:RUNNER_TEMP\notes.md"
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release failed" }

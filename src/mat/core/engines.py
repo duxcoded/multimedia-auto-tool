@@ -1,8 +1,10 @@
 r"""Locate the external engines (yt-dlp, ffmpeg, ffprobe, deno) and read their versions.
 
 Search order for ``<name>.exe``:
-1. :func:`paths.bin_dir` (``%LOCALAPPDATA%\MultimediaAutoTool\bin`` or ``MAT_BIN_DIR``)
-2. ``<repo>/build/engines`` - **only when running from source** (developer convenience)
+1. :func:`paths.bin_dir` (``%LOCALAPPDATA%\MultimediaAutoTool\bin`` or ``MAT_BIN_DIR``) - the
+   installer puts the engines here and the updater writes new versions here
+2. ``<exe dir>\engines`` - **portable zip only** (frozen): used in place, never copied
+3. ``<repo>/build/engines`` - **only when running from source** (developer convenience)
 
 Every subprocess in this package must use :func:`popen_kwargs` so no console window flashes.
 """
@@ -72,10 +74,23 @@ def exe_name(name: str) -> str:
 def search_dirs() -> list[Path]:
     """Directories searched for engines, in priority order."""
     dirs = [paths.bin_dir()]
-    dev = paths.dev_engines_dir()
-    if dev is not None and dev not in dirs:
-        dirs.append(dev)
+    for extra in (portable_engines_dir(), paths.dev_engines_dir()):
+        if extra is not None and extra not in dirs:
+            dirs.append(extra)
     return dirs
+
+
+def portable_engines_dir() -> Path | None:
+    r"""``<exe dir>\engines`` of the portable zip when frozen and present, else ``None``.
+
+    The installer does not create this folder (it installs engines straight into ``bin_dir``),
+    so an installed copy has exactly one set of engines. Updates always go to ``bin_dir``, which
+    is searched first, so an updated engine wins over the one shipped in the zip.
+    """
+    if not paths.is_frozen():
+        return None
+    candidate = Path(sys.executable).resolve().parent / "engines"
+    return candidate if candidate.is_dir() else None
 
 
 def find(name: str) -> Path | None:
@@ -174,11 +189,12 @@ def invalidate_cache() -> None:
 
 
 def bootstrap_from_bundle(force: bool = False) -> list[str]:
-    """Copy engines shipped inside the installer (``resource("engines")``) into ``bin_dir``.
+    """Copy engines embedded *inside* the PyInstaller app (``resource("engines")``) into ``bin_dir``.
 
-    Only engines that are missing in ``bin_dir`` are copied unless *force*. Returns the
-    names copied. Safe to call on every start-up; a portable build without bundled engines
-    simply returns ``[]``.
+    Only engines that are missing in ``bin_dir`` are copied unless *force*. Returns the names
+    copied. Current builds embed no engines (the installer writes ``bin_dir`` directly and the
+    portable zip is served in place by :func:`portable_engines_dir`), so this normally returns
+    ``[]``; it stays as a safe no-op on every start-up.
     """
     src_dir = paths.resource("engines")
     if not src_dir.is_dir():

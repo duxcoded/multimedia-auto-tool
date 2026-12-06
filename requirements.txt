@@ -1,0 +1,15 @@
+# Runtime dependencies of Multimedia Auto Tool.
+# Pinned to the versions in the development .venv (pip freeze, 2026-12-06).
+# PySide6 6.12 has no wheel for Python 3.14 yet: use Python 3.13.
+PySide6==6.12.1
+PySide6_Essentials==6.12.1
+PySide6_Addons==6.12.1
+PySide6_Pdf==6.12.1.140
+PySide6_WebEngine==6.12.1.140
+shiboken6==6.12.1
+requests==2.34.2
+urllib3==2.8.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.20
+packaging==26.4

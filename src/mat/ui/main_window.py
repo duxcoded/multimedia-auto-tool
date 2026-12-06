@@ -1,42 +1,58 @@
 """Main window: left sidebar (Download / Convert / Settings / About) + QStackedWidget pages.
 
-Contract for pages (implemented in T3):
+Contract for pages:
 * Each page is a ``QWidget`` subclass exposing ``retranslate() -> None``.
-* Pages receive no constructor arguments besides ``parent``; they read ``settings.current()``.
+* Pages receive no constructor arguments besides ``parent``; they read ``settings.current()``
+  and reach the core through :func:`mat.ui.backend.backend`.
 * The window connects ``i18n.translator().languageChanged`` to every page's ``retranslate``
-  and ``theme.manager().themeChanged`` to :meth:`MainWindow._apply_icons`.
+  and ``theme.manager().themeChanged`` to :meth:`MainWindow._apply_icons` (pages listen to
+  ``themeChanged`` themselves for their own icons).
+
+Update badge: :meth:`set_update_badge` paints a red dot on the About item. With
+``settings.check_updates_on_start`` the About page checks GitHub ``STARTUP_CHECK_DELAY_MS``
+after the window is shown; network errors stay silent.
 """
 
 from __future__ import annotations
 
 import logging
 from base64 import b64decode, b64encode
+from typing import Any
 
-from PySide6.QtCore import QByteArray, QSize, Qt
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import QByteArray, QModelIndex, QPointF, QSize, Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMessageBox,
     QStackedWidget,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
 
-from mat.core import i18n, settings, theme
+from mat.core import i18n, paths, settings, theme
 from mat.core.i18n import tr
 from mat.core.version import app_version
 from mat.ui.about_page import AboutPage
+from mat.ui.backend import backend
+from mat.ui.bus import bus
 from mat.ui.convert_page import ConvertPage
 from mat.ui.download_page import DownloadPage
 from mat.ui.settings_page import SettingsPage
 
 log = logging.getLogger("mat.ui.main")
 
-SIDEBAR_WIDTH = 200
+SIDEBAR_WIDTH = 208
 NAV_ICON_SIZE = 20
+MIN_WIDTH, MIN_HEIGHT = 1000, 680
+STARTUP_CHECK_DELAY_MS = 4000
+HW_WARMUP_DELAY_MS = 1500  # first-run encoder detection takes ~5 s: start it in the background early
+BADGE_ROLE = Qt.ItemDataRole.UserRole + 10
 
 # (i18n key, icon resource, page class) - order defines the sidebar order
 NAV_ITEMS: tuple[tuple[str, str, type[QWidget]], ...] = (
@@ -45,13 +61,36 @@ NAV_ITEMS: tuple[tuple[str, str, type[QWidget]], ...] = (
     ("nav.settings", "icons/settings.svg", SettingsPage),
     ("nav.about", "icons/about.svg", AboutPage),
 )
+PAGE_NAMES = ("download", "convert", "settings", "about")
+ABOUT_INDEX = 3
+
+
+class NavDelegate(QStyledItemDelegate):
+    """Default item painting (keeps the QSS look) plus a red dot when ``BADGE_ROLE`` is set."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        super().paint(painter, option, index)
+        if not index.data(BADGE_ROLE):
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = 4.5
+        center = QPointF(option.rect.right() - 18, option.rect.center().y())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.manager().variables.get("sidebar_bg", "#ffffff")))
+        painter.drawEllipse(center, r + 2, r + 2)
+        painter.setBrush(QColor(theme.manager().variables.get("danger", "#d64545")))
+        painter.drawEllipse(center, r, r)
+        painter.restore()
 
 
 class MainWindow(QMainWindow):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(900, 600)
+        self.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)
         self._pages: list[QWidget] = []
+        self._update_badge = False
+        self._quit_confirmed = False
         self._build()
         self._restore_geometry()
         self.retranslate()
@@ -59,6 +98,12 @@ class MainWindow(QMainWindow):
 
         i18n.translator().languageChanged.connect(self.retranslate)
         theme.manager().themeChanged.connect(self._apply_icons)
+        bus().navigate.connect(self.navigate)
+        bus().update_available.connect(self._on_update_available)
+        bus().engine_updates.connect(self._on_engine_updates)
+        if settings.current().check_updates_on_start:
+            QTimer.singleShot(STARTUP_CHECK_DELAY_MS, self._startup_update_check)
+        QTimer.singleShot(HW_WARMUP_DELAY_MS, self._warm_up_hw)
 
     # ---- construction --------------------------------------------------------
     def _build(self) -> None:
@@ -68,7 +113,6 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # sidebar
         sidebar = QWidget(central)
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(SIDEBAR_WIDTH)
@@ -76,10 +120,19 @@ class MainWindow(QMainWindow):
         side_layout.setContentsMargins(0, 0, 0, 0)
         side_layout.setSpacing(0)
 
-        self.app_title = QLabel(sidebar)
+        brand = QWidget(sidebar)
+        brand.setObjectName("brand")
+        brand_layout = QHBoxLayout(brand)
+        brand_layout.setContentsMargins(16, 18, 12, 14)
+        brand_layout.setSpacing(10)
+        self.app_logo = QLabel(brand)
+        self.app_logo.setFixedSize(32, 32)
+        brand_layout.addWidget(self.app_logo, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.app_title = QLabel(brand)
         self.app_title.setObjectName("appTitle")
         self.app_title.setWordWrap(True)
-        side_layout.addWidget(self.app_title)
+        brand_layout.addWidget(self.app_title, 1)
+        side_layout.addWidget(brand)
 
         self.nav = QListWidget(sidebar)
         self.nav.setObjectName("navList")
@@ -87,17 +140,19 @@ class MainWindow(QMainWindow):
         self.nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.nav.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.nav.setItemDelegate(NavDelegate(self.nav))
+        self.nav.setCursor(Qt.CursorShape.PointingHandCursor)
         side_layout.addWidget(self.nav, 1)
 
         self.version_label = QLabel(sidebar)
         self.version_label.setObjectName("versionLabel")
         side_layout.addWidget(self.version_label)
 
-        # pages
         self.stack = QStackedWidget(central)
         for key, _icon, page_cls in NAV_ITEMS:
             item = QListWidgetItem(self.nav)
             item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setSizeHint(QSize(SIDEBAR_WIDTH - 16, 42))
             page = page_cls(self.stack)
             page.setObjectName("page")
             self.stack.addWidget(page)
@@ -110,6 +165,33 @@ class MainWindow(QMainWindow):
         root.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
+    # ---- pages -------------------------------------------------------------------
+    @property
+    def download_page(self) -> DownloadPage:
+        return self._pages[0]  # type: ignore[return-value]
+
+    @property
+    def convert_page(self) -> ConvertPage:
+        return self._pages[1]  # type: ignore[return-value]
+
+    @property
+    def settings_page(self) -> SettingsPage:
+        return self._pages[2]  # type: ignore[return-value]
+
+    @property
+    def about_page(self) -> AboutPage:
+        return self._pages[3]  # type: ignore[return-value]
+
+    def pages(self) -> list[QWidget]:
+        return list(self._pages)
+
+    def show_page(self, index: int) -> None:
+        self.nav.setCurrentRow(index)
+
+    def navigate(self, name: str) -> None:
+        if name in PAGE_NAMES:
+            self.show_page(PAGE_NAMES.index(name))
+
     # ---- dynamic text / icons -------------------------------------------------
     def retranslate(self, *_: object) -> None:
         self.setWindowTitle(tr("app.name"))
@@ -117,6 +199,7 @@ class MainWindow(QMainWindow):
         self.version_label.setText(tr("common.version", version=app_version()))
         for row, (key, _icon, _cls) in enumerate(NAV_ITEMS):
             self.nav.item(row).setText(tr(key))
+        self._apply_badge_tooltip()
         for page in self._pages:
             retranslate = getattr(page, "retranslate", None)
             if callable(retranslate):
@@ -125,12 +208,53 @@ class MainWindow(QMainWindow):
     def _apply_icons(self, _effective: str) -> None:
         color = theme.manager().color("sidebar_fg", "#808080")
         for row, (_key, icon, _cls) in enumerate(NAV_ITEMS):
-            self.nav.item(row).setIcon(theme.tinted_icon(icon, color, NAV_ICON_SIZE))
+            self.nav.item(row).setIcon(theme.tinted_icon(icon, color, NAV_ICON_SIZE * 2))
+        pix = QPixmap(str(paths.resource("icons/app.svg")))
+        if not pix.isNull():
+            dpr = self.devicePixelRatioF() or 1.0
+            pix = pix.scaled(int(32 * dpr), int(32 * dpr), Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+            pix.setDevicePixelRatio(dpr)
+            self.app_logo.setPixmap(pix)
+        self.nav.viewport().update()
 
-    def show_page(self, index: int) -> None:
-        self.nav.setCurrentRow(index)
+    # ---- update badge ------------------------------------------------------------
+    def set_update_badge(self, visible: bool) -> None:
+        """Red dot on the About item (T4 / About page call this when a release is available)."""
+        self._update_badge = bool(visible)
+        self.nav.item(ABOUT_INDEX).setData(BADGE_ROLE, self._update_badge)
+        self._apply_badge_tooltip()
+        self.nav.viewport().update()
 
-    # ---- geometry persistence --------------------------------------------------
+    @property
+    def update_badge(self) -> bool:
+        return self._update_badge
+
+    def _apply_badge_tooltip(self) -> None:
+        self.nav.item(ABOUT_INDEX).setToolTip(tr("update.badge_tooltip") if self._update_badge else "")
+
+    def _on_update_available(self, info: Any) -> None:
+        self._app_update = info is not None
+        self.set_update_badge(self._app_update or bool(getattr(self, "_engine_updates", [])))
+
+    def _on_engine_updates(self, names: Any) -> None:
+        self._engine_updates = list(names or [])
+        self.set_update_badge(getattr(self, "_app_update", False) or bool(self._engine_updates))
+
+    def _warm_up_hw(self) -> None:
+        """Detect (or load cached) HW encoders on a worker thread so the Convert page is ready."""
+        page = self.convert_page
+        if getattr(page, "_hw_state", "") == "idle":
+            page.detect_hw(force=False)
+
+    def _startup_update_check(self) -> None:
+        if not settings.current().check_updates_on_start:
+            return
+        log.info("start-up update check")
+        self.about_page.check_app_silent()
+        self.about_page.check_engines_silent()  # force=False: ffmpeg only when >= 30 days old
+
+    # ---- geometry persistence / quit ---------------------------------------------
     def _restore_geometry(self) -> None:
         cfg = settings.current()
         restored = False
@@ -140,11 +264,18 @@ class MainWindow(QMainWindow):
             except (ValueError, TypeError):
                 restored = False
         if not restored:
-            self.resize(1100, 720)
+            self.resize(1120, 760)
         if cfg.window_maximized:
             self.showMaximized()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        be = backend()
+        if be.is_busy() and not self._quit_confirmed:
+            answer = QMessageBox.question(self, tr("app.name"), tr("common.confirm_quit_busy"))
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        be.shutdown(5000)
         cfg = settings.current()
         cfg.window_maximized = self.isMaximized()
         if not self.isMaximized():

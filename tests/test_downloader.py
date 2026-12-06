@@ -1,0 +1,772 @@
+"""Tests for mat.core.downloader (pure functions, queue logic, cleanup, process-tree kill)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from mat.core import downloader as dl
+from mat.core import errors, settings
+
+FIX = Path(__file__).parent / "fixtures"
+EXE = Path(r"C:\e\yt-dlp.exe")
+FFDIR = Path(r"C:\e")
+DENO = Path(r"C:\e\deno.exe")
+
+
+def args_for(**kw) -> list[str]:
+    opts = dl.DownloadOptions(url="https://www.youtube.com/watch?v=dM9oozHmNPc", output_dir=Path(r"C:\out"), **kw)
+    return dl.build_ytdlp_args(opts, ytdlp=EXE, ffmpeg_dir=FFDIR, deno=DENO)
+
+
+def value_after(args: list[str], flag: str) -> str:
+    return args[args.index(flag) + 1]
+
+
+# ---- format selector / args ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("quality", "container", "expected"),
+    [
+        ("best", "mp4", ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]),
+        ("1080", "mp4", ["-f", "bv*[height<=1080]+ba/b[height<=1080]", "--merge-output-format", "mp4"]),
+        ("2160", "mkv", ["-f", "bv*[height<=2160]+ba/b[height<=2160]", "--merge-output-format", "mkv"]),
+        ("360", "mp4", ["-f", "bv*[height<=360]+ba/b[height<=360]", "--merge-output-format", "mp4"]),
+        (
+            "720",
+            "webm",
+            ["-f", "bv*[height<=720][ext=webm]+ba[ext=webm]/bv*[height<=720]+ba/b[height<=720]",
+             "--merge-output-format", "webm/mkv"],
+        ),
+    ],
+)
+def test_format_selector_video(quality: str, container: str, expected: list[str]) -> None:
+    assert dl.format_selector("video", quality, container) == expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("fmt", "aq"), [("mp3", "320K"), ("m4a", "0"), ("flac", "0"), ("wav", "0"), ("opus", "0")]
+)
+def test_format_selector_audio(fmt: str, aq: str) -> None:
+    assert dl.format_selector("audio", "best", fmt) == [  # type: ignore[arg-type]
+        "-f", "ba/b", "-x", "--audio-format", fmt, "--audio-quality", aq,
+    ]
+
+
+def test_build_args_always_present() -> None:
+    a = args_for()
+    assert a[0] == str(EXE)
+    for flag in ("--newline", "--no-colors", "--no-overwrites", "--windows-filenames", "--no-quiet", "--no-simulate"):
+        assert flag in a
+    assert value_after(a, "--js-runtimes") == f"deno:{DENO}"
+    assert value_after(a, "--ffmpeg-location") == str(FFDIR)
+    assert value_after(a, "-P") == r"C:\out"
+    assert value_after(a, "-o") == "%(title).80s [%(id)s].%(ext)s"
+    assert value_after(a, "--encoding") == "utf-8"
+    tpl = value_after(a, "--progress-template")
+    assert tpl.startswith("download:MAT|")
+    assert "%(progress.total_bytes,progress.total_bytes_estimate)s" in tpl
+    prints = [a[i + 1] for i, x in enumerate(a) if x == "--print"]
+    assert "after_move:MATFILE|%(filepath)s" in prints
+    assert a[-2:] == ["--", "https://www.youtube.com/watch?v=dM9oozHmNPc"]
+    assert "--no-playlist" in a and "--yes-playlist" not in a
+
+
+def test_build_args_video_options() -> None:
+    a = args_for(quality="1080", container="mp4", subtitles=True, subtitle_langs="vi,en", embed_thumbnail=True,
+                 cookies_file=r"C:\c\cookies.txt", rate_limit="5M", playlist=True)
+    assert value_after(a, "-f") == "bv*[height<=1080]+ba/b[height<=1080]"
+    assert value_after(a, "--merge-output-format") == "mp4"
+    assert value_after(a, "--sub-langs") == "vi,en"
+    assert "--write-subs" in a and "--embed-subs" in a
+    assert "--embed-thumbnail" in a
+    assert value_after(a, "--cookies") == r"C:\c\cookies.txt"
+    assert value_after(a, "--limit-rate") == "5M"
+    assert "--yes-playlist" in a and "--no-playlist" not in a
+
+
+def test_build_args_audio_mp3() -> None:
+    a = args_for(mode="audio", audio_format="mp3", subtitles=True, embed_thumbnail=True)
+    assert value_after(a, "--audio-format") == "mp3"
+    assert value_after(a, "--audio-quality") == "320K"
+    assert "-x" in a
+    assert "--merge-output-format" not in a
+    assert "--write-subs" not in a  # no subtitles for audio
+    assert "--embed-thumbnail" in a
+
+
+@pytest.mark.parametrize(
+    ("kw", "thumb"),
+    [
+        ({"mode": "audio", "audio_format": "wav"}, False),
+        ({"mode": "audio", "audio_format": "flac"}, True),
+        ({"mode": "audio", "audio_format": "opus"}, True),
+        ({"mode": "video", "container": "webm"}, False),
+        ({"mode": "video", "container": "mkv"}, True),
+    ],
+)
+def test_embed_thumbnail_only_where_supported(kw: dict, thumb: bool) -> None:
+    assert ("--embed-thumbnail" in args_for(embed_thumbnail=True, **kw)) is thumb
+
+
+def test_invalid_rate_limit_ignored() -> None:
+    assert "--limit-rate" not in args_for(rate_limit="fast please")
+    assert value_after(args_for(rate_limit="1.5m"), "--limit-rate") == "1.5m"
+
+
+def test_probe_args() -> None:
+    a = dl.build_probe_args("https://x.y/z", False, ytdlp=EXE, deno=DENO)
+    assert a[:2] == [str(EXE), "-J"] and "--no-playlist" in a and "--flat-playlist" not in a
+    assert value_after(a, "--js-runtimes") == f"deno:{DENO}"
+    b = dl.build_probe_args("https://x.y/z", True, ytdlp=EXE, deno=DENO, cookies_file="c.txt")
+    assert "--flat-playlist" in b and value_after(b, "--cookies") == "c.txt"
+    assert b[-1] == "https://x.y/z"
+
+
+def test_from_settings() -> None:
+    s = settings.Settings(download_mode="audio", audio_format="flac", download_quality="bogus",
+                          output_dir=r"C:\dl", rate_limit="2M", cookies_file="ck.txt")
+    o = dl.DownloadOptions.from_settings("  https://a.b/c  ", s)
+    assert o.url == "https://a.b/c" and o.mode == "audio" and o.audio_format == "flac"
+    assert o.quality == "best" and o.output_dir == Path(r"C:\dl") and o.rate_limit == "2M"
+    assert o.cookies_file == "ck.txt"
+
+
+# ---- progress parsing --------------------------------------------------------------
+
+
+def test_parse_progress_line_basic() -> None:
+    p = dl.parse_progress_line("MAT|1047552|4642934|12524233.349888831|0|downloading")
+    assert p is not None
+    assert p.downloaded == 1047552 and p.total == 4642934 and p.eta == 0
+    assert p.pct == pytest.approx(22.56, abs=0.01)
+    assert p.speed == pytest.approx(12524233.35)
+
+
+def test_parse_progress_line_na_and_finished() -> None:
+    p = dl.parse_progress_line("MAT|2048|NA|NA|NA|downloading")
+    assert p is not None and p.total is None and p.speed is None and p.eta is None and p.pct == 0.0
+    f = dl.parse_progress_line("MAT|4045309|4045309|8227306.1|NA|finished")
+    assert f is not None and f.pct == 100.0 and f.status == "finished"
+    # float estimate (total_bytes_estimate is a float for fragmented downloads)
+    e = dl.parse_progress_line("MAT|500|1000.0|NA|3|downloading")
+    assert e is not None and e.total == 1000 and e.pct == 50.0
+
+
+@pytest.mark.parametrize("line", ["", "[download] 10%", "MAT|1|2", "xMAT|1|2|3|4|downloading"])
+def test_parse_progress_line_rejects(line: str) -> None:
+    assert dl.parse_progress_line(line) is None
+
+
+def test_fixture_progress_and_status_sequence() -> None:
+    lines = (FIX / "ytdlp_video_merge.log").read_text("utf-8").splitlines()
+    tracker = dl._ProgressTracker()
+    overall: list[float] = []
+    statuses: list[str] = []
+    for line in lines:
+        p = dl.parse_progress_line(line)
+        if p:
+            overall.append(tracker.overall(p.pct))
+            continue
+        tracker.on_line(line)
+        st = dl.status_for_line(line)
+        if st and (not statuses or statuses[-1] != st):
+            statuses.append(st)
+    assert overall, "fixture must contain progress lines"
+    assert overall == sorted(overall), "overall progress must not go backwards across video+audio parts"
+    assert overall[-1] == pytest.approx(100.0)
+    assert any(abs(o - 50.0) < 1e-6 for o in overall)  # video part (finished) fills exactly the first half
+    assert statuses[0] == "download.status.downloading"
+    assert "download.status.merging" in statuses
+    assert statuses[-1] == "download.status.postprocess"
+
+
+def test_fixture_final_path_marker() -> None:
+    lines = (FIX / "ytdlp_video_merge.log").read_text("utf-8").splitlines()
+    files = [ln[len(dl.FILE_MARKER):] for ln in lines if ln.startswith(dl.FILE_MARKER)]
+    assert len(files) == 1 and files[0].endswith("[dM9oozHmNPc].mp4")
+
+
+def test_playlist_progress_tracker() -> None:
+    t = dl._ProgressTracker()
+    t.on_line("[download] Downloading item 2 of 4")
+    t.on_line("[info] abc: Downloading 1 format(s): 251")
+    t.on_line("[download] Destination: C:\\o\\x.webm")
+    assert t.overall(50) == pytest.approx(37.5)
+
+
+@pytest.mark.parametrize(
+    ("bps", "text"),
+    [(None, ""), (0, ""), (512, "512 B/s"), (2048, "2.0 KB/s"), (2.3 * 1024 * 1024, "2.3 MB/s")],
+)
+def test_format_speed(bps, text) -> None:
+    assert dl.format_speed(bps) == text
+
+
+@pytest.mark.parametrize(("sec", "text"), [(None, ""), (0, "00:00"), (42, "00:42"), (125, "02:05"), (3723, "1:02:03")])
+def test_format_eta(sec, text) -> None:
+    assert dl.format_eta(sec) == text
+
+
+@pytest.mark.parametrize(
+    ("name", "base"),
+    [
+        ("X [id].f396.mp4", "X [id]"),
+        ("X [id].f396.mp4.part", "X [id]"),
+        ("X [id].f251.webm.part-Frag12", "X [id]"),
+        ("X [id].f616.mp4.part-Frag2.part", "X [id]"),
+        ("X [id].mp4", "X [id]"),
+        ("X [id].temp.mp4", "X [id]"),
+        ("X [id].webp", "X [id]"),
+        ("A.B [id].f140-drc.m4a", "A.B [id]"),
+    ],
+)
+def test_file_base(name: str, base: str) -> None:
+    assert dl.file_base(name) == base
+
+
+# ---- media info ------------------------------------------------------------------------
+
+
+def test_parse_media_info_fixture() -> None:
+    data = json.loads((FIX / "ytdlp_probe_video.json").read_text("utf-8"))
+    mi = dl.parse_media_info(data, "https://www.youtube.com/watch?v=dM9oozHmNPc")
+    assert mi.title.startswith("Love Can Make Your Heart Go Crazy")
+    assert mi.duration == 233
+    assert not mi.is_playlist and mi.entries == 1
+    assert mi.available_heights == (1080, 720, 480, 360, 240, 144)  # storyboards (27/45/90) excluded
+    assert any(f.vcodec and f.vcodec.startswith("avc1") for f in mi.formats)
+    assert mi.thumbnail_url
+
+
+def test_parse_media_info_playlist() -> None:
+    mi = dl.parse_media_info({"_type": "playlist", "title": "PL", "entries": [{"id": "a"}, {"id": "b"}]})
+    assert mi.is_playlist and mi.entries == 2 and mi.formats == [] and mi.available_heights == ()
+
+
+# ---- error classification -----------------------------------------------------------------
+
+YTDLP_ERRORS = {
+    errors.LOGIN_REQUIRED: [
+        "ERROR: [instagram] C123: Requested content is not available, rate-limit reached or login required. "
+        "Use --cookies, --cookies-from-browser, --username and --password, --netrc-cmd, or --netrc (instagram) "
+        "to provide account credentials",
+        "ERROR: [facebook] 123: This video is only available for registered users. Use --cookies",
+        "ERROR: [youtube] abc: Join this channel to get access to members-only content like this video",
+    ],
+    errors.PRIVATE_VIDEO: ["ERROR: [youtube] abc: Private video. Sign in if you've been granted access to this video"],
+    errors.GEO_BLOCKED: [
+        "ERROR: [youtube] abc: The uploader has not made this video available in your country",
+        "ERROR: [vimeo] 1: This video is not available in your country. Geo-restricted",
+    ],
+    errors.UNSUPPORTED_URL: [
+        "ERROR: Unsupported URL: https://example.com/page",
+        "ERROR: 'not a link' is not a valid URL. Set --default-search \"ytsearch\" to search YouTube",
+    ],
+    errors.VIDEO_UNAVAILABLE: [
+        "ERROR: [youtube] abc: Video unavailable. This video has been removed by the uploader",
+        "ERROR: [tiktok] 1: Unable to download webpage: HTTP Error 404: Not Found",
+    ],
+    errors.AGE_RESTRICTED: [
+        "ERROR: [youtube] abc: Sign in to confirm your age. This video may be inappropriate for some users.",
+    ],
+    errors.RATE_LIMITED: ["ERROR: [youtube] abc: Unable to download webpage: HTTP Error 429: Too Many Requests"],
+    errors.ENGINE_OUTDATED: [
+        "ERROR: [youtube] abc: Unable to extract initial player response; please report this issue on "
+        "https://github.com/yt-dlp/yt-dlp/issues",
+        "WARNING: [youtube] abc: nsig extraction failed: Some formats may be missing\nERROR: [youtube] abc: "
+        "nsig extraction failed: You may experience throttling",
+        "ERROR: unable to download video data: HTTP Error 403: Forbidden",
+    ],
+    errors.BOT_CHECK: [
+        "ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies "
+        "for the authentication.",
+        "ERROR: [youtube] abc: Sign in to confirm you\u2019re not a bot. This helps protect our community.",
+    ],
+    errors.NETWORK: [
+        "ERROR: [youtube] abc: Unable to download webpage: <urlopen error [Errno 11001] getaddrinfo failed> "
+        "(caused by URLError(gaierror(11001, 'getaddrinfo failed')))",
+        "ERROR: [download] Got error: The read operation timed out. Giving up after 10 retries",
+        "ERROR: [generic] Unable to download webpage: ('Connection aborted.', "
+        "ConnectionResetError(10054, 'An existing connection was forcibly closed by the remote host'))",
+    ],
+    errors.DISK_FULL: ["ERROR: unable to write data: [Errno 28] No space left on device"],
+    errors.ENGINE_MISSING: [
+        "ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting due to "
+        "--abort-on-error",
+        "ERROR: Postprocessing: ffprobe and ffmpeg not found. Please install or provide the path using "
+        "--ffmpeg-location",
+    ],
+    errors.GENERIC: ["", "ERROR: something completely different happened"],
+}
+
+
+@pytest.mark.parametrize(
+    ("key", "text"), [(k, t) for k, samples in YTDLP_ERRORS.items() for t in samples]
+)
+def test_classify_error(key: str, text: str) -> None:
+    assert dl.classify_error(text) == key
+
+
+def test_classify_ignores_warnings_when_error_lines_exist() -> None:
+    text = (
+        "WARNING: [youtube] No supported JavaScript runtime could be found ... --cookies ...\n"
+        "ERROR: [youtube] abc: Private video. Sign in if you've been granted access"
+    )
+    assert dl.classify_error(text) == errors.PRIVATE_VIDEO
+
+
+def test_error_and_status_keys_exist_in_i18n(resources: Path) -> None:
+    en = json.loads((resources / "i18n" / "en.json").read_text("utf-8"))
+    missing = [k for k in errors.ALL_KEYS if k not in en]
+    statuses = {k for _, k in dl.STATUS_PREFIXES} | {
+        "download.status.preparing", "download.status.downloading", "download.status.done",
+        "convert.status.probing", "convert.status.converting", "convert.status.done", "convert.warn_upsample",
+    }
+    missing += [k for k in statuses if k not in en]
+    assert not missing, missing
+
+
+# ---- queue logic (fake jobs, no engines) --------------------------------------------------------
+
+
+class FakeJob(dl.JobBase):
+    def __init__(self, job_id: str, options: dict) -> None:
+        super().__init__(job_id, options)
+
+    def _execute(self) -> None:
+        end = time.monotonic() + self.options.get("seconds", 0.05)
+        while time.monotonic() < end:
+            if self._cancel.is_set():
+                self._finish_cancelled()
+                return
+            time.sleep(0.01)
+        if self.options.get("fail"):
+            self._finish_failed(errors.NETWORK, "boom")
+        else:
+            self._finish_done("C:/out/file.mp4")
+
+
+class FakeQueue(dl.JobQueueBase):
+    def _create_job(self, job_id: str, options: dict, **kw) -> FakeJob:
+        return FakeJob(job_id, options)
+
+
+@pytest.fixture
+def qapp():
+    from PySide6.QtCore import QCoreApplication
+
+    return QCoreApplication.instance() or QCoreApplication([])
+
+
+def spin(qapp, cond, timeout: float = 10.0) -> None:
+    end = time.monotonic() + timeout
+    while not cond():
+        if time.monotonic() > end:
+            raise AssertionError("timeout waiting for condition")
+        qapp.processEvents()
+        time.sleep(0.005)
+
+
+def test_queue_respects_max_parallel_and_reports(qapp) -> None:
+    q = FakeQueue(max_parallel=2)
+    finished: dict[str, str] = {}
+    peak = [0]
+    idle = []
+    q.job_finished.connect(lambda j, s: finished.__setitem__(j, s))
+    q.job_started.connect(lambda _j: peak.__setitem__(0, max(peak[0], q.running_count())))
+    q.queue_idle.connect(lambda: idle.append(1))
+    ids = [q.add({"seconds": 0.15}) for _ in range(4)] + [q.add({"seconds": 0.05, "fail": True})]
+    assert q.is_busy()
+    spin(qapp, lambda: len(finished) == 5)
+    spin(qapp, lambda: not q._threads)
+    assert peak[0] == 2
+    assert [finished[i] for i in ids] == ["done"] * 4 + ["failed"]
+    assert idle and not q.is_busy()
+    job = q.job(ids[-1])
+    assert job is not None and job.error_key == errors.NETWORK
+    new_id = q.retry(ids[-1])
+    assert new_id != ids[-1]
+    spin(qapp, lambda: new_id in finished)
+    q.remove(ids[0])
+    assert q.job(ids[0]) is None
+
+
+def test_queue_cancel_running_and_pending(qapp) -> None:
+    q = FakeQueue(max_parallel=1)
+    states: dict[str, str] = {}
+    q.job_finished.connect(lambda j, s: states.__setitem__(j, s))
+    a = q.add({"seconds": 5})
+    b = q.add({"seconds": 5})
+    spin(qapp, lambda: q.running_count() == 1)
+    q.cancel(b)  # pending
+    assert states[b] == "cancelled"
+    q.cancel(a)  # running
+    spin(qapp, lambda: a in states)
+    assert states[a] == "cancelled"
+    spin(qapp, lambda: not q._threads)
+    assert not q.is_busy()
+
+
+# ---- cancel cleanup ----------------------------------------------------------------------------
+
+
+# ---- process tree kill (real processes) -----------------------------------------------------------
+
+
+def _alive(pid: int) -> bool:
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+    return str(pid) in out
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process tree semantics")
+def test_process_tree_kill_takes_grandchildren(tmp_path: Path) -> None:
+    pidfile = tmp_path / "grandchild.pid"
+    code = (
+        "import subprocess,sys,time;"
+        "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']);"
+        f"open(r'{pidfile}','w').write(str(p.pid));"
+        "time.sleep(60)"
+    )
+    pt = dl.ProcessTree([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.monotonic() + 15
+    while not (pidfile.exists() and pidfile.read_text().strip()):
+        assert time.monotonic() < end, "grandchild did not start"
+        time.sleep(0.05)
+    gpid = int(pidfile.read_text())
+    assert _alive(gpid)
+    pt.kill()
+    pt.wait(10)
+    pt.close()
+    end = time.monotonic() + 5
+    while _alive(gpid) and time.monotonic() < end:
+        time.sleep(0.1)
+    assert not _alive(gpid), "grandchild survived kill()"
+    assert not _alive(pt.pid)
+
+
+def test_run_engine_timeout_kills(tmp_path: Path) -> None:
+    with pytest.raises(subprocess.TimeoutExpired):
+        dl.run_engine([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5)
+
+
+def test_job_cancel_is_thread_safe_before_start() -> None:
+    job = dl.DownloadJob("j", dl.DownloadOptions(url="https://a.b/c"))
+    got = []
+    job.cancelled.connect(lambda: got.append(1))
+    threading.Thread(target=job.cancel).start()
+    time.sleep(0.05)
+    job.run()
+    assert got == [1] and job.state == "cancelled"
+
+
+def test_invalid_url_fails_fast() -> None:
+    job = dl.DownloadJob("j", dl.DownloadOptions(url="not a url"))
+    got = []
+    job.failed.connect(lambda k, r: got.append(k))
+    job.run()
+    assert got == [errors.INVALID_URL] and job.error_params == {"url": "not a url"}
+
+
+# =============================================================================
+# Review round 1 regressions
+# =============================================================================
+
+ZOO = "Me at the zoo [jNQXAC9IVRw]"
+
+
+def _cancelled_job(folder: Path, mode: str = "audio", playlist: bool = False) -> dl.DownloadJob:
+    job = dl.DownloadJob("a", dl.DownloadOptions(url="https://y/x", mode=mode, output_dir=folder, playlist=playlist))
+    job._started_at = time.time() - 30
+    return job
+
+
+def test_r1_cancel_keeps_other_jobs_file_same_url(tmp_path: Path) -> None:
+    """#1: mp4 job finished, mp3 job of the same URL cancelled -> the mp4 must survive."""
+    mp4 = tmp_path / f"{ZOO}.mp4"
+    mp4.write_bytes(b"video job result")
+    old_sub = tmp_path / f"{ZOO}.en.vtt"
+    old_sub.write_bytes(b"x")
+    os.utime(old_sub, (time.time() - 3600, time.time() - 3600))
+    part = tmp_path / f"{ZOO}.webm.part"
+    part.write_bytes(b"x")
+    job = _cancelled_job(tmp_path)
+    for line in (f"[download] Destination: {tmp_path / (ZOO + '.webm')}",):
+        job._handle_line(line, dl._ProgressTracker())
+    job._cleanup_after_cancel()
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([mp4.name, old_sub.name])
+
+
+def test_r1_cancel_playlist_keeps_finished_items(tmp_path: Path) -> None:
+    """#1: cancelling item 3 of a playlist keeps items 1-2 (reported via MATFILE)."""
+    job = _cancelled_job(tmp_path, mode="video", playlist=True)
+    tr = dl._ProgressTracker()
+    for i in (1, 2):
+        (tmp_path / f"Item {i} [id{i}].mp4").write_bytes(b"done")
+        for line in (
+            f"[download] Downloading item {i} of 3",
+            f"[download] Destination: {tmp_path / f'Item {i} [id{i}].f137.mp4'}",
+            f"[download] Destination: {tmp_path / f'Item {i} [id{i}].f140.m4a'}",
+            f'[Merger] Merging formats into "{tmp_path / f"Item {i} [id{i}].mp4"}"',
+            f"MATFILE|{tmp_path / f'Item {i} [id{i}].mp4'}",
+        ):
+            job._handle_line(line, tr)
+    partial = [tmp_path / "Item 3 [id3].f137.mp4.part", tmp_path / "Item 3 [id3].f137.mp4.ytdl"]
+    for p in partial:
+        p.write_bytes(b"x")
+    job._handle_line("[download] Downloading item 3 of 3", tr)
+    job._handle_line(f"[download] Destination: {tmp_path / 'Item 3 [id3].f137.mp4'}", tr)
+    job._cleanup_after_cancel()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["Item 1 [id1].mp4", "Item 2 [id2].mp4"]
+
+
+def test_r1_cancel_removes_all_temp_variants_of_exact_names(tmp_path: Path) -> None:
+    job = _cancelled_job(tmp_path, mode="video")
+    names = [f"{ZOO}.f396.mp4.part", f"{ZOO}.f396.mp4.part-Frag3", f"{ZOO}.f396.mp4.part-Frag3.part",
+             f"{ZOO}.f396.mp4.ytdl", f"{ZOO}.f251.webm", f"{ZOO}.webp", f"{ZOO}.temp.mp4"]
+    for n in names:
+        (tmp_path / n).write_bytes(b"x")
+    keep = [f"{ZOO}.f396.mp4.bak", f"{ZOO} (live).mp4", "Song.ft-remix.mp3"]
+    for n in keep:
+        (tmp_path / n).write_bytes(b"x")
+    tr = dl._ProgressTracker()
+    for line in (
+        f"[info] Writing video thumbnail 41 to: {tmp_path / (ZOO + '.webp')}",
+        f"[download] Destination: {tmp_path / (ZOO + '.f396.mp4')}",
+        f"[download] Destination: {tmp_path / (ZOO + '.f251.webm')}",
+        f'[Merger] Merging formats into "{tmp_path / (ZOO + ".mp4")}"',
+    ):
+        job._handle_line(line, tr)
+    job._cleanup_after_cancel()
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(keep)
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "kind"),
+    [
+        ("a.mp4", "a.mp4", "exact"),
+        ("a.mp4.part", "a.mp4", "temp"),
+        ("a.mp4.part-Frag12", "a.mp4", "temp"),
+        ("a.mp4.part-Frag12.part", "a.mp4", "temp"),
+        ("a.mp4.ytdl", "a.mp4", "temp"),
+        ("a.temp.mp4", "a.mp4", "temp"),
+        ("a.mp4.partial-notes.txt", "a.mp4", None),
+        ("a.mp3", "a.mp4", None),
+        ("a (1).mp4", "a.mp4", None),
+    ],
+)
+def test_r1_junk_kind(name: str, target: str, kind: str | None) -> None:
+    assert dl.junk_kind(name, target) == kind
+
+
+@pytest.mark.parametrize(
+    ("name", "base"),
+    [("Song.ft-remix.mp3", "Song.ft-remix"), ("Live 2024.f1.mp4", "Live 2024"), ("X.fhls-1080p.mp4", "X")],
+)
+def test_r1_file_base_keeps_non_format_suffixes(name: str, base: str) -> None:
+    assert dl.file_base(name) == base
+
+
+def test_r1_progress_skips_subtitles_and_never_goes_back() -> None:
+    """#5: subtitle download (own MAT lines 0..100 %) must not move the bar."""
+    tr = dl._ProgressTracker()
+    seq: list[float] = []
+    lines = [
+        "[info] abc: Downloading subtitles: en",
+        "[info] abc: Downloading 1 format(s): 18",
+        "[info] Writing video subtitles to: C:\\o\\x.en.vtt",
+        "[download] Destination: C:\\o\\x.en.vtt",
+        "MAT|50|100|NA|NA|downloading",
+        "MAT|100|100|NA|NA|finished",
+        "[download] Destination: C:\\o\\x.mp4",
+        "MAT|30|100|NA|NA|downloading",
+        "MAT|60|100|NA|NA|downloading",
+        "MAT|40|100|NA|NA|downloading",  # e.g. size estimate grew
+        "MAT|100|100|NA|NA|finished",
+    ]
+    for line in lines:
+        p = dl.parse_progress_line(line)
+        if p:
+            seq.append(tr.overall(p.pct))
+        else:
+            tr.on_line(line)
+    assert seq == [0.0, 0.0, 30.0, 60.0, 60.0, 100.0]
+
+
+def test_r1_progress_fragment_fallback() -> None:
+    p = dl.parse_progress_line("MAT|123456|NA|1000|NA|downloading|25|100")
+    assert p is not None and p.total is None and p.pct == 25.0
+    assert (p.fragment_index, p.fragment_count) == (25, 100)
+    assert "%(progress.fragment_index)s|%(progress.fragment_count)s" in dl.PROGRESS_TEMPLATE
+    old = dl.parse_progress_line("MAT|1|2|NA|NA|downloading")  # 6-field lines still parse
+    assert old is not None and old.pct == 50.0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job objects")
+def test_r1_kill_is_non_blocking_with_and_without_job_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#7: cancel() must not block the GUI thread (taskkill only in background)."""
+    for disable_job in (False, True):
+        if disable_job:
+            monkeypatch.setattr(dl._WinJob, "for_process", classmethod(lambda cls, proc: None))
+        calls: list[float] = []
+        real = dl.kill_process_tree
+
+        def slow_taskkill(proc, _real=real):
+            calls.append(time.monotonic())
+            time.sleep(1.0)
+            _real(proc)
+
+        monkeypatch.setattr(dl, "kill_process_tree", slow_taskkill)
+        pt = dl.ProcessTree([sys.executable, "-c", "import time; time.sleep(30)"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        t0 = time.monotonic()
+        pt.kill()
+        assert time.monotonic() - t0 < 0.3, "kill() blocked the caller"
+        assert pt.wait(15) is not None
+        pt.close()
+        assert bool(calls) is disable_job  # taskkill only when no job object
+
+
+def test_r1_cookies_private_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#10: yt-dlp gets a private copy; the user's file is untouched and the copy is removed."""
+    user = tmp_path / "cookies.txt"
+    user.write_text("# Netscape HTTP Cookie File\n", "utf-8")
+    seen: dict[str, object] = {}
+
+    def fake_run(self, args):
+        c = Path(args[args.index("--cookies") + 1])
+        seen["path"], seen["exists"] = c, c.exists()
+        c.write_text("rewritten by yt-dlp", "utf-8")
+        return 0
+
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+    monkeypatch.setattr(dl.DownloadJob, "_run_ytdlp", fake_run)
+    job = dl.DownloadJob("c", dl.DownloadOptions(url="https://a.b/c", output_dir=tmp_path / "o",
+                                                 cookies_file=str(user)))
+    job.run()
+    assert seen["exists"] is True and seen["path"] != user
+    assert not Path(seen["path"]).exists()  # copy deleted
+    assert user.read_text("utf-8") == "# Netscape HTTP Cookie File\n"
+    missing = dl.DownloadJob("m", dl.DownloadOptions(url="https://a.b/c", output_dir=tmp_path / "o",
+                                                     cookies_file=str(tmp_path / "nope.txt")))
+    missing.run()
+    assert missing.error_key == errors.FILE_NOT_FOUND
+
+
+def test_r1_probe_uses_cookies_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    user = tmp_path / "ck.txt"
+    user.write_text("orig", "utf-8")
+    seen = {}
+
+    def fake_engine(args, timeout):
+        c = Path(args[args.index("--cookies") + 1])
+        seen["path"] = c
+        c.write_text("changed", "utf-8")
+        return subprocess.CompletedProcess(args, 0, b'{"title": "t", "formats": []}', b"")
+
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+    monkeypatch.setattr(dl, "run_engine", fake_engine)
+    assert dl.probe("https://a.b/c", cookies_file=str(user)).title == "t"
+    assert seen["path"] != user and not seen["path"].exists() and user.read_text("utf-8") == "orig"
+
+
+class StubbornJob(dl.JobBase):
+    """Ignores cancel for ~1 s (simulates an engine that is slow to die)."""
+
+    def _execute(self) -> None:
+        time.sleep(1.0)
+        self._finish_cancelled() if self._cancel.is_set() else self._finish_done("x")
+
+
+class StubbornQueue(dl.JobQueueBase):
+    def _create_job(self, job_id, options, **kw):
+        return StubbornJob(job_id, options)
+
+
+def test_r1_shutdown_keeps_running_thread_alive(qapp) -> None:
+    """#4: shutdown() timing out must not let Python destroy a running QThread."""
+    q = StubbornQueue(max_parallel=1)
+    q.add({})
+    spin(qapp, lambda: q.running_count() == 1)
+    time.sleep(0.05)
+    q.shutdown(timeout_ms=50)
+    assert len(dl._ORPHANS) == 1
+    thread = dl._ORPHANS[0][0]
+    del q
+    spin(qapp, lambda: not dl._ORPHANS, timeout=10)
+    assert thread is not None
+
+
+# =============================================================================
+# Round 2: bot check, playlist partial
+# =============================================================================
+
+
+def test_r2_bot_check_is_not_engine_outdated() -> None:
+    raw = "ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies"
+    assert dl.classify_error(raw) == errors.BOT_CHECK == "error.bot_check"
+    assert errors.BOT_CHECK in errors.ALL_KEYS
+
+
+def _run_fake_playlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lines: list[str], rc: int,
+                       playlist: bool = True) -> tuple[dl.DownloadJob, list[str], list[str]]:
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+
+    def fake_run(self, args):
+        tr = dl._ProgressTracker()
+        for line in lines:
+            self._emit_log(line)
+            self._handle_line(line, tr)
+        return rc
+
+    monkeypatch.setattr(dl.DownloadJob, "_run_ytdlp", fake_run)
+    job = dl.DownloadJob("p", dl.DownloadOptions(url="https://y/list", output_dir=tmp_path, playlist=playlist))
+    statuses: list[str] = []
+    done: list[str] = []
+    job.status_changed.connect(statuses.append)
+    job.finished.connect(done.append)
+    job.run()
+    return job, statuses, done
+
+
+def _item(i: int, n: int, tmp_path: Path) -> list[str]:
+    return [f"[download] Downloading item {i} of {n}", f"MATFILE|{tmp_path / f'Item {i}.mp4'}"]
+
+
+def test_r2_playlist_with_failed_items_is_partial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = [
+        *_item(1, 4, tmp_path),
+        "[download] Downloading item 2 of 4",
+        "ERROR: [youtube] id2: Video unavailable. This video is private",
+        "ERROR: [youtube] id2: second line for the same item",
+        *_item(3, 4, tmp_path),
+        "[download] Downloading item 4 of 4",
+        "ERROR: [youtube] id4: Sign in to confirm your age",
+    ]
+    job, statuses, done = _run_fake_playlist(tmp_path, monkeypatch, lines, rc=1)
+    assert job.state == "done" and done == [str(tmp_path / "Item 3.mp4")]
+    assert statuses[-1] == "download.status.partial"
+    assert job.skipped_count == 2
+    assert job.error_params == {"count": 2, "total": 4}
+
+
+def test_r2_playlist_without_errors_is_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = [*_item(1, 2, tmp_path), *_item(2, 2, tmp_path)]
+    job, statuses, _ = _run_fake_playlist(tmp_path, monkeypatch, lines, rc=0)
+    assert statuses[-1] == "download.status.done" and job.skipped_count == 0 and job.error_params == {}
+
+
+def test_r2_single_video_error_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    job, statuses, done = _run_fake_playlist(
+        tmp_path, monkeypatch, ["ERROR: [youtube] x: Private video. Sign in if you've been granted access"],
+        rc=1, playlist=False)
+    assert job.state == "failed" and job.error_key == errors.PRIVATE_VIDEO and not done
+    assert "download.status.partial" not in statuses

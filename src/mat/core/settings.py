@@ -4,7 +4,9 @@ Design rules
 * Loading never raises: a missing, corrupt or partially-wrong file yields defaults for the
   broken fields and a warning in the log (``mat.settings``).
 * Unknown keys are ignored (forward compatibility), wrong types fall back to the default.
-* Saving is atomic (write ``settings.json.tmp`` then ``os.replace``).
+* Saving is atomic and thread-safe: a module lock serialises writers, each write goes to a
+  unique ``settings.json.<pid>.<uuid>.tmp`` and is moved with ``os.replace`` (retried while
+  Windows / antivirus / cloud sync briefly holds the target).
 * No Qt dependency - testable with plain pytest.
 """
 
@@ -14,6 +16,9 @@ import dataclasses
 import json
 import logging
 import os
+import threading
+import time
+import uuid
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -59,6 +64,7 @@ class Settings:
     hw_caps_cache: dict[str, Any] = field(default_factory=dict)  # filled by core.hwaccel
     last_video_preset: str = "mp4_h264"
     last_audio_preset: str = "mp3_320"
+    convert_quality: int = 50  # Convert quality slider 0..100 (= converter.DEFAULT_QUALITY -> preset default CRF)
 
     # window
     window_geometry: str = ""  # base64(QMainWindow.saveGeometry())
@@ -99,6 +105,7 @@ class Settings:
             self.theme = "auto"
         self.max_parallel_downloads = max(1, min(8, self.max_parallel_downloads))
         self.max_parallel_converts = max(1, min(8, self.max_parallel_converts))
+        self.convert_quality = max(0, min(100, self.convert_quality))
         if not self.filename_template.strip():
             self.filename_template = DEFAULT_FILENAME_TEMPLATE
 
@@ -136,18 +143,42 @@ def load(path: Path | None = None) -> Settings:
     return Settings.from_dict(raw)
 
 
+_save_lock = threading.Lock()
+REPLACE_ATTEMPTS = 10
+REPLACE_DELAY = 0.05  # seconds, doubled up to 0.5 s
+
+
 def save(settings: Settings, path: Path | None = None) -> bool:
-    """Atomically write *settings* to *path*. Returns False (and logs) on failure."""
+    """Atomically write *settings* to *path*. Returns False (and logs) on failure. Thread-safe."""
     path = path or paths.settings_file()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(settings.to_dict(), indent=2, ensure_ascii=False) + "\n", "utf-8")
-        os.replace(tmp, path)
-        return True
-    except OSError as exc:
-        log.error("settings: cannot write %s: %s", path, exc)
-        return False
+    with _save_lock:
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(settings.to_dict(), indent=2, ensure_ascii=False) + "\n", "utf-8")
+            _replace_with_retry(tmp, path)
+            return True
+        except OSError as exc:
+            log.error("settings: cannot write %s: %s", path, exc)
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            return False
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """``os.replace`` retried on PermissionError (target briefly locked by another reader)."""
+    delay = REPLACE_DELAY
+    for attempt in range(REPLACE_ATTEMPTS):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.5)
 
 
 def _backup_corrupt(path: Path) -> None:
