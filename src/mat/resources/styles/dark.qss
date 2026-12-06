@@ -1,0 +1,26 @@
+/* Dark theme - variables consumed by common.qss. Keep the same names in light.qss. */
+@bg: #1f2229;
+@bg_alt: #272b33;
+@bg_input: #2d323b;
+@bg_hover: #333944;
+@bg_pressed: #3b424e;
+@fg: #e6e9ef;
+@fg_muted: #9aa3b2;
+@fg_disabled: #626b7a;
+@border: #3a414d;
+@border_strong: #4a5260;
+@accent: #4c8dff;
+@accent_hover: #68a0ff;
+@accent_pressed: #3a78e6;
+@accent_fg: #ffffff;
+@sidebar_bg: #171a20;
+@sidebar_fg: #b8c0cf;
+@sidebar_hover: #232730;
+@sidebar_selected: #2b3650;
+@sidebar_selected_fg: #dce7ff;
+@progress_bg: #2d323b;
+@success: #3dbb76;
+@warning: #e59a4a;
+@danger: #e56565;
+@scrollbar: #3d4450;
+@scrollbar_hover: #4e5665;

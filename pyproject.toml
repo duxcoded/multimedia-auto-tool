@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multimedia-auto-tool"
+dynamic = ["version"]
+description = "Windows desktop app to download (yt-dlp) and convert (ffmpeg) video/audio, bilingual EN/VI."
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "dunx" }]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "PySide6>=6.12,<6.13",
+    "requests>=2.32",
+    "packaging>=24",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pyinstaller>=6.11",
+    "pillow>=10",
+]
+
+[project.scripts]
+mat = "mat.app:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"mat.resources" = ["i18n/*.json", "styles/*.qss", "icons/*.svg", "icons/*.ico"]
+
+[tool.setuptools.dynamic]
+version = { file = "VERSION" }
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = ["error::DeprecationWarning:mat.*"]

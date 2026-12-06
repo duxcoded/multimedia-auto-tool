@@ -1,0 +1,182 @@
+"""User settings: a flat dataclass persisted as JSON in :func:`mat.core.paths.settings_file`.
+
+Design rules
+* Loading never raises: a missing, corrupt or partially-wrong file yields defaults for the
+  broken fields and a warning in the log (``mat.settings``).
+* Unknown keys are ignored (forward compatibility), wrong types fall back to the default.
+* Saving is atomic (write ``settings.json.tmp`` then ``os.replace``).
+* No Qt dependency - testable with plain pytest.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import os
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+from mat.core import paths
+
+log = logging.getLogger("mat.settings")
+
+LANGUAGES = ("auto", "en", "vi")
+THEMES = ("auto", "light", "dark")
+DEFAULT_FILENAME_TEMPLATE = "%(title).80s [%(id)s].%(ext)s"
+
+
+@dataclass
+class Settings:
+    """All persisted user preferences. Keep every field JSON-serialisable."""
+
+    # general
+    language: str = "auto"  # auto | en | vi
+    theme: str = "auto"  # auto | light | dark
+    check_updates_on_start: bool = True
+    last_update_check: str = ""  # ISO timestamp, "" = never
+
+    # download page
+    output_dir: str = ""  # "" -> paths.default_output_dir()
+    filename_template: str = DEFAULT_FILENAME_TEMPLATE
+    max_parallel_downloads: int = 2
+    download_mode: str = "video"  # video | audio
+    download_quality: str = "best"  # best | 2160 | 1440 | 1080 | 720 | 480 | 360
+    download_container: str = "mp4"  # mp4 | mkv | webm
+    audio_format: str = "mp3"  # mp3 | m4a | flac | wav | opus
+    download_playlist: bool = False
+    download_subtitles: bool = False
+    subtitle_langs: str = "vi,en"
+    embed_thumbnail: bool = False
+    cookies_file: str = ""
+    rate_limit: str = ""  # yt-dlp syntax e.g. "5M", "" = unlimited
+
+    # convert page
+    convert_output_dir: str = ""  # "" -> same folder as source
+    max_parallel_converts: int = 1
+    hw_accel: bool = True
+    hw_caps_cache: dict[str, Any] = field(default_factory=dict)  # filled by core.hwaccel
+    last_video_preset: str = "mp4_h264"
+    last_audio_preset: str = "mp3_320"
+
+    # window
+    window_geometry: str = ""  # base64(QMainWindow.saveGeometry())
+    window_maximized: bool = False
+
+    # ---- helpers --------------------------------------------------------------
+
+    def effective_output_dir(self) -> Path:
+        return Path(self.output_dir) if self.output_dir else paths.default_output_dir()
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Settings":
+        """Build from a dict, tolerating unknown keys and wrong types."""
+        kwargs: dict[str, Any] = {}
+        defaults = cls()
+        for f in fields(cls):
+            if f.name not in data:
+                continue
+            value = data[f.name]
+            default = getattr(defaults, f.name)
+            if _type_ok(value, default):
+                kwargs[f.name] = value
+            else:
+                log.warning("settings: %s has wrong type %s, using default", f.name, type(value).__name__)
+        s = cls(**kwargs)
+        s._validate()
+        return s
+
+    def _validate(self) -> None:
+        if self.language not in LANGUAGES:
+            log.warning("settings: unknown language %r, using auto", self.language)
+            self.language = "auto"
+        if self.theme not in THEMES:
+            log.warning("settings: unknown theme %r, using auto", self.theme)
+            self.theme = "auto"
+        self.max_parallel_downloads = max(1, min(8, self.max_parallel_downloads))
+        self.max_parallel_converts = max(1, min(8, self.max_parallel_converts))
+        if not self.filename_template.strip():
+            self.filename_template = DEFAULT_FILENAME_TEMPLATE
+
+
+def _type_ok(value: Any, default: Any) -> bool:
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, int):
+        return isinstance(value, int) and not isinstance(value, bool)
+    if isinstance(default, str):
+        return isinstance(value, str)
+    if isinstance(default, dict):
+        return isinstance(value, dict)
+    if isinstance(default, list):
+        return isinstance(value, list)
+    return True
+
+
+def load(path: Path | None = None) -> Settings:
+    """Read settings from *path* (default: :func:`paths.settings_file`). Never raises."""
+    path = path or paths.settings_file()
+    if not path.exists():
+        log.info("settings: %s not found, using defaults", path)
+        return Settings()
+    try:
+        raw = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as exc:
+        log.warning("settings: cannot parse %s (%s), using defaults", path, exc)
+        _backup_corrupt(path)
+        return Settings()
+    if not isinstance(raw, dict):
+        log.warning("settings: %s is not a JSON object, using defaults", path)
+        _backup_corrupt(path)
+        return Settings()
+    return Settings.from_dict(raw)
+
+
+def save(settings: Settings, path: Path | None = None) -> bool:
+    """Atomically write *settings* to *path*. Returns False (and logs) on failure."""
+    path = path or paths.settings_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(settings.to_dict(), indent=2, ensure_ascii=False) + "\n", "utf-8")
+        os.replace(tmp, path)
+        return True
+    except OSError as exc:
+        log.error("settings: cannot write %s: %s", path, exc)
+        return False
+
+
+def _backup_corrupt(path: Path) -> None:
+    try:
+        backup = path.with_suffix(".json.corrupt")
+        os.replace(path, backup)
+        log.warning("settings: moved corrupt file to %s", backup)
+    except OSError:
+        pass
+
+
+# ---- process-wide instance ---------------------------------------------------
+
+_current: Settings | None = None
+
+
+def current() -> Settings:
+    """The settings object shared by the running app (loaded lazily)."""
+    global _current
+    if _current is None:
+        _current = load()
+    return _current
+
+
+def set_current(settings: Settings) -> None:
+    """Replace the shared instance (used by app start-up and tests)."""
+    global _current
+    _current = settings
+
+
+def save_current() -> bool:
+    return save(current())
