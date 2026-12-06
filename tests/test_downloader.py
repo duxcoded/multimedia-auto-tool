@@ -899,3 +899,31 @@ def test_process_tree_starts_in_job_and_runs() -> None:
         assert out.decode().strip() == "ok" and pt.proc.returncode == 0
     finally:
         pt.close()
+
+
+def test_process_tree_private_temp_removed_after_kill() -> None:
+    """Smoke test n6: a killed yt-dlp.exe (PyInstaller onefile) left ~30 MB %TEMP%/_MEI* per Cancel."""
+    code = (
+        "import os,time,pathlib;"
+        "d=pathlib.Path(os.environ['TEMP'])/'_MEIfake';d.mkdir();(d/'x.bin').write_bytes(b'0'*1024);"
+        "print(os.environ['TEMP'],flush=True);time.sleep(60)"
+    )
+    pt = dl.ProcessTree([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    tmp = Path(pt.proc.stdout.readline().decode().strip())
+    assert tmp.parent == dl.paths.temp_dir() and tmp.name.startswith(dl.PROC_TMP_PREFIX)
+    assert (tmp / "_MEIfake" / "x.bin").is_file()
+    pt.kill()
+    pt.wait(10)
+    pt.close()
+    assert not tmp.exists()
+
+
+def test_cleanup_stale_tmp_keeps_recent_folders() -> None:
+    old = dl.paths.temp_dir() / f"{dl.PROC_TMP_PREFIX}old"
+    new = dl.paths.temp_dir() / f"{dl.PROC_TMP_PREFIX}new"
+    for d in (old, new):
+        (d / "_MEI1").mkdir(parents=True)
+    past = time.time() - 13 * 3600
+    os.utime(old, (past, past))
+    assert dl.cleanup_stale_tmp() == 1
+    assert not old.exists() and new.exists()

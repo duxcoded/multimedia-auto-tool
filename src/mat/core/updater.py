@@ -544,7 +544,7 @@ def cleanup_temp(current_version: str | None = None) -> None:
     version is <= *current_version* (default: the running app's version) - i.e. installers that
     have already been applied. Newer installers are kept. Files that are locked are skipped.
     Also runs :func:`cleanup_stale_backups` on ``paths.bin_dir()`` (restores an engine whose
-    swap was interrupted).
+    swap was interrupted), and deletes ``proc-*`` private TEMP folders older than 12 h.
     """
     try:
         current = current_version or app_version()
@@ -565,6 +565,9 @@ def cleanup_temp(current_version: str | None = None) -> None:
         bin_dir = paths.bin_dir()
         if bin_dir.is_dir():
             cleanup_stale_backups(bin_dir)
+        from mat.core import downloader  # noqa: PLC0415 - lazy: keep the updater importable on its own
+
+        downloader.cleanup_stale_tmp()  # private TEMP folders of engine runs a crash left behind
     except Exception:  # noqa: BLE001 - housekeeping must never break start-up
         log.exception("updater: cleanup_temp failed")
 

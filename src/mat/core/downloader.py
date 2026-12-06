@@ -20,6 +20,7 @@ import collections
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -32,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
-from mat.core import engines, errors
+from mat.core import engines, errors, paths
 from mat.core.errors import MatError
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -494,6 +495,48 @@ class _WinJob:
                 self.handle = 0
 
 
+PROC_TMP_PREFIX = "proc-"
+
+
+def _private_tmp() -> Path | None:
+    """A fresh ``<temp_dir>/proc-<id>`` folder, or None (then the child inherits %TEMP%)."""
+    try:
+        d = paths.temp_dir() / f"{PROC_TMP_PREFIX}{uuid.uuid4().hex[:12]}"
+        d.mkdir(parents=True, exist_ok=False)
+        return d
+    except OSError:
+        log.debug("private TEMP unavailable", exc_info=True)
+        return None
+
+
+def _remove_private_tmp(tmp: Path) -> None:
+    """Delete a private TEMP folder; files still locked by a dying process get a few short retries."""
+    for delay in (0.0, 0.1, 0.3, 0.6):
+        if delay:
+            time.sleep(delay)
+        shutil.rmtree(tmp, ignore_errors=True)
+        if not tmp.exists():
+            return
+    log.debug("private TEMP left behind (cleaned at next start): %s", tmp)
+
+
+def cleanup_stale_tmp(max_age_s: float = 12 * 3600) -> int:
+    """Start-up housekeeping: delete ``proc-*`` folders older than *max_age_s* (left by a crash). Never raises."""
+    removed = 0
+    try:
+        now = time.time()
+        for d in paths.temp_dir().glob(f"{PROC_TMP_PREFIX}*"):
+            try:
+                if d.is_dir() and now - d.stat().st_mtime > max_age_s:
+                    shutil.rmtree(d, ignore_errors=True)
+                    removed += not d.exists()
+            except OSError:
+                pass
+    except Exception:  # noqa: BLE001
+        log.debug("cleanup_stale_tmp failed", exc_info=True)
+    return removed
+
+
 def _resume_process(proc: subprocess.Popen) -> None:
     """Resume a process created with ``CREATE_SUSPENDED`` (``NtResumeProcess``; kills it if that fails)."""
     try:
@@ -547,6 +590,13 @@ class ProcessTree:
                  cwd: str | os.PathLike[str] | None = None) -> None:
         self.args = args
         kw = engines.popen_kwargs()
+        # Private TEMP per process tree: yt-dlp.exe is a PyInstaller onefile exe that unpacks ~30 MB into
+        # %TEMP%\_MEI*; a killed tree (Cancel) cannot clean that up, so close() deletes the whole folder.
+        self._tmp = _private_tmp()
+        if self._tmp is not None:
+            env = dict(os.environ)
+            env["TMP"] = env["TEMP"] = str(self._tmp)
+            kw["env"] = env
         suspended = sys.platform == "win32"
         if suspended:
             # Start suspended, join the job, then resume: otherwise a fast child (the PyInstaller bootloader
@@ -591,10 +641,13 @@ class ProcessTree:
         return self.proc.wait(timeout)
 
     def close(self) -> None:
-        """Release the job handle (kills any straggler still inside the job)."""
+        """Release the job handle (kills any straggler still inside the job) and delete the private TEMP."""
         if self._job is not None:
             self._job.close()
             self._job = None
+        tmp, self._tmp = getattr(self, "_tmp", None), None
+        if tmp is not None:
+            _remove_private_tmp(tmp)
 
     def communicate(self, timeout: float) -> tuple[bytes, bytes]:
         """Like ``Popen.communicate`` but kills the whole tree on timeout (then re-raises)."""
