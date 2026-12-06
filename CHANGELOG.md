@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Fixed
+
+- Screen readers now announce icon-only buttons (Cancel, Retry, Open folder, Remove, Clear) by name instead of just "button".
+
 ## [1.0.0] - 2026-12-03
 
 > Bản phát hành đầu tiên: tải video và âm thanh từ YouTube, Facebook, TikTok và hơn 1000 trang; chuyển đổi video và âm thanh (4K, không suy hao, Hi-Res, tăng tốc GPU); cập nhật ứng dụng và thành phần xử lý bằng một nút; giao diện Việt/Anh, Sáng/Tối/Tự động.

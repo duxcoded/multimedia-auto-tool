@@ -873,3 +873,28 @@ def test_r2_analyze_error_follows_language_switch(win: QWidget, fake: FakeBacken
         fake.probe_error = None
         translator.load("en")
         pump()
+
+
+def test_n7_icon_buttons_have_accessible_names(win: QWidget) -> None:
+    """Smoke test n7: icon-only buttons were read as just "button" by screen readers."""
+    from PySide6.QtWidgets import QToolButton
+
+    dp = win.download_page
+    dp.url_edit.setPlainText("https://vimeo.com/76979871")
+    dp.btn_download.click()
+    pump()
+    translator = i18n.translator()
+    try:
+        for lang in ("en", "vi"):
+            translator.load(lang)
+            pump()
+            unnamed = [b for b in win.findChildren(QAbstractButton)
+                       if isinstance(b, QToolButton) and not b.text().strip() and b.toolTip()
+                       and b.accessibleName() != b.toolTip()]
+            assert not unnamed, [(b.objectName(), b.toolTip()) for b in unnamed]
+            row = dp.queue_panel.rows()[0]
+            assert row.btn_cancel.accessibleName() == i18n.tr("common.cancel")
+            assert dp.output.btn_open.accessibleName() == i18n.tr("common.open_folder")
+    finally:
+        translator.load("en")
+        pump()

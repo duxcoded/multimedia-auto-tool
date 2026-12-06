@@ -12,7 +12,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -45,6 +45,40 @@ from mat.core import i18n, theme
 from mat.core.i18n import tr
 
 log = logging.getLogger("mat.ui.widgets")
+
+_AUTO_NAME = "_matAutoAccessibleName"
+
+
+class AccessibleNames(QObject):
+    """Application event filter: an icon-only button gets its tooltip as accessible name.
+
+    Screen readers read ``accessibleName`` (falling back to the text). Icon-only buttons (Cancel / Retry /
+    Open folder / Remove in a queue row, Open / Clear next to a path) have no text, so they were read as just
+    "button". Every such button already has a translated tooltip; mirroring it covers all of them, now and
+    later, and follows language switches (setToolTip sends ``ToolTipChange``).
+    """
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.ToolTipChange and isinstance(obj, QAbstractButton):
+            sync_accessible_name(obj)
+        return False
+
+
+def sync_accessible_name(btn: QAbstractButton) -> None:
+    """Name an icon-only button after its tooltip; never override a name set by hand."""
+    auto = btn.property(_AUTO_NAME)
+    if btn.accessibleName() and btn.accessibleName() != auto:
+        return
+    name = btn.toolTip() if not btn.text().strip() else ""
+    btn.setAccessibleName(name)
+    btn.setProperty(_AUTO_NAME, name)
+
+
+def install_accessible_names(app: QObject) -> None:
+    """Install :class:`AccessibleNames` on *app* once."""
+    if getattr(app, "_mat_a11y_filter", None) is None:
+        app._mat_a11y_filter = AccessibleNames(app)  # type: ignore[attr-defined]
+        app.installEventFilter(app._mat_a11y_filter)  # type: ignore[attr-defined]
 
 KEY_ROLE = Qt.ItemDataRole.UserRole + 1
 VALUE_ROLE = Qt.ItemDataRole.UserRole

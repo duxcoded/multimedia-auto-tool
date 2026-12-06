@@ -64,6 +64,9 @@ def create_app(argv: list[str] | None = None) -> QApplication:
 
     i18n.translator().load(i18n.resolve_language(cfg.language))
     theme.apply(cfg.theme)
+    from mat.ui.widgets.common import install_accessible_names  # noqa: PLC0415 - UI layer, loaded with the app
+
+    install_accessible_names(app)  # icon-only buttons: tooltip -> accessible name (screen readers)
     return app
 
 
