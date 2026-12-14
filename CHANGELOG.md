@@ -5,6 +5,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-14
+
+> Tải video từ Threads; trang Tải xuống cho biết liên kết thuộc nền tảng nào, trang Giới thiệu liệt kê các nền tảng hỗ trợ; chọn chất lượng cụ thể không còn lỗi với video Facebook và clip Twitch; thông báo lỗi rõ hơn (nêu tên nền tảng cần đăng nhập, bài không có video, HTTP 403, DRM, nội dung trả phí).
+
+### Added
+
+- Download videos from Threads (`threads.com` and `threads.net`), without signing in for public posts. A post with several videos downloads all of them and skips the images. "Best available" picks the highest quality the post offers (e.g. 1080p); a specific quality such as 720p works too.
+- The Download page shows which platform a pasted link belongs to.
+- The About page lists the supported platforms: YouTube, Facebook, Instagram, Threads, TikTok, X (Twitter), Reddit, Vimeo, Dailymotion, SoundCloud, Twitch, Pinterest, Bluesky, LinkedIn and Douyin, plus 1000+ other sites through yt-dlp.
+- Clear error messages for a post with no video, a site refusing the download (HTTP 403), a video with no downloadable format, DRM-protected content and paid-only (VIP/Premium) content.
+
+### Changed
+
+- Sign-in errors now name the platform and say what to do, e.g. "Instagram requires signing in to download this content. Sign in to Instagram in your browser, export cookies, then select the cookies file."
+- A quality choice now refers to the shorter side of the video, so 720p of a vertical video is 720×1280. The preview lists the available qualities the same way.
+
+### Fixed
+
+- Choosing a specific quality (480p, 720p, 1080p) no longer fails with "Requested format is not available" on sites whose formats have no height information or only one quality, such as Facebook videos and Twitch clips. The app now falls back to the closest available format.
+- HTTP 403 and "Requested format is not available" errors no longer always blame the download engine; updating yt-dlp is suggested when its own warnings point to an outdated engine (e.g. YouTube).
+- After a failed analysis, the preview no longer keeps showing the previous link.
+
+### Known issues
+
+- Zing MP3 songs currently report "only for VIP accounts", and Bilibili refuses downloads (HTTP 403) from Vietnam. Both are limits on the sites' side; the links can still be tried.
+
 ## [1.0.1] - 2026-12-06
 
 > Bản sửa lỗi: trình đọc màn hình đọc đúng tên các nút chỉ có biểu tượng (Huỷ, Thử lại, Mở thư mục, Xoá).
