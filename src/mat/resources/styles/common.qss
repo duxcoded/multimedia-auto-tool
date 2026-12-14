@@ -471,6 +471,15 @@ QLabel#badge[kind="hires"] {
     padding: 1px 9px;
 }
 
+/* ---- platform chips (About > Supported platforms) ---------------------------- */
+QLabel#platformChip {
+    border: 1px solid @card_border;
+    border-radius: 12px;
+    padding: 3px 11px;
+    background: @row_bg;
+    color: @fg;
+}
+
 /* ---- job rows ---------------------------------------------------------------- */
 QFrame#jobRow {
     background: @row_bg;

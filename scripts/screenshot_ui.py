@@ -12,6 +12,12 @@ everything that needs the network or long-running jobs (link analysis, queues, u
 * ``t3-min-<page>-vi.png``                   - 1000x680 minimum size in Vietnamese (longest strings)
 * ``t3-qa-*.png``                           - QA round 1: long preview title, toasts over the queue,
   cancelled convert job, GitHub rate limit (vi + en), all at 1000x680
+
+``--v102`` (fakes only, default ``--out project-docs/qa-screens``) saves just the 1.0.2 shots, in Light/Dark x
+EN/VI: ``v102-download-threads-*`` (detected platform + a 2-video Threads post analyzed),
+``v102-download-mixed-*`` (YouTube + TikTok links), ``v102-download-login-hint-*`` (Instagram + Facebook:
+cookies hint) and ``v102-about-platforms-*`` (Supported platforms card). The output folder field shows a
+neutral path.
 """
 
 from __future__ import annotations
@@ -43,6 +49,9 @@ from mat.ui.backend import Backend, set_backend  # noqa: E402
 COMBOS = (("light", "en"), ("dark", "vi"))
 PAGES = ("download", "convert", "settings", "about")
 DISPLAY_OUTPUT_DIR = r"C:\Users\dunx\Videos\Multimedia Auto Tool"
+NEUTRAL_OUTPUT_DIR = r"D:\Videos\Multimedia Auto Tool"  # --v102: no user name in the shots
+V102_COMBOS = (("light", "en"), ("light", "vi"), ("dark", "en"), ("dark", "vi"))
+THREADS_POST = "https://www.threads.com/@creators/post/DWO52_igL3r"
 
 
 class HybridBackend(FakeBackend):
@@ -178,12 +187,63 @@ def grab(win, out: Path, name: str) -> Path:  # noqa: ANN001
     return path
 
 
+def shoot_v102(win, fake, out: Path, thumb_url: str) -> None:  # noqa: ANN001
+    """1.0.2: detected-platform label on the Download page and the Supported platforms card."""
+    entry_formats = [{"format_id": "dash-v", "height": 1920, "vcodec": "vp9"},
+                     {"format_id": "101", "height": 1280, "vcodec": "avc1"},
+                     {"format_id": "dash-a", "vcodec": "none", "acodec": "mp4a"}]
+    entries = [{"id": f"DWO52_igL3r-{n}", "title": f"Reorder photos and videos in your carousel ({n} of 2)",
+                "thumbnail": thumb_url, "formats": entry_formats} for n in (1, 2)]
+    fake.media[THREADS_POST] = make_media_info(
+        THREADS_POST, title="Starting today, you can reorder photos and videos in your carousel posts",
+        uploader="creators", duration=None, thumbnail_url=None, available_heights=(), is_playlist=True,
+        entries=2, raw={"_type": "playlist", "entries": entries})
+    dp, ab = win.download_page, win.about_page
+    for theme_name, lang in V102_COMBOS:
+        apply(theme_name, lang)
+        tag = f"{theme_name}-{lang}"
+        win.show_page(0)
+        scroll_to(dp)
+        dp.chk_playlist.setChecked(False)
+        dp.url_edit.setPlainText(THREADS_POST)
+        dp._analyze()  # noqa: SLF001
+        pump(700)
+        clear_toasts(win)
+        grab(win, out, f"v102-download-threads-{tag}.png")
+        dp.url_edit.setPlainText("https://www.youtube.com/watch?v=aqz-KE-bpKQ\n"
+                                 "https://www.tiktok.com/@creator/video/7301234567890")
+        dp._analyze()  # noqa: SLF001 - preview of the first link
+        pump(700)
+        clear_toasts(win)
+        grab(win, out, f"v102-download-mixed-{tag}.png")
+        dp.url_edit.setPlainText("https://www.instagram.com/reel/C1a2b3c4d5e/\n"
+                                 "https://www.facebook.com/reel/1234567890")
+        dp.preview_stack.setCurrentIndex(0)  # not analyzed: empty preview, no stale status
+        dp._analyze_text = None  # noqa: SLF001
+        dp.analyze_status.setText("")
+        clear_toasts(win)
+        grab(win, out, f"v102-download-login-hint-{tag}.png")
+        dp.url_edit.setPlainText("")
+        win.show_page(3)
+        pump(300)
+        scroll_to(ab, ab.platforms_card)
+        clear_toasts(win)
+        grab(win, out, f"v102-about-platforms-{tag}.png")
+        scroll_to(ab)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "project-docs" / "qa"))
     ap.add_argument("--size", default="", help="WxH; default = the app's own first-run size for this screen")
     ap.add_argument("--fake-core", action="store_true", help="fakes only (no ffmpeg needed)")
+    ap.add_argument("--v102", action="store_true", help="only the 1.0.2 platform shots (implies --fake-core)")
     args = ap.parse_args()
+    if args.v102:
+        args.fake_core = True
+        if args.out == ap.get_default("out"):
+            args.out = str(ROOT / "project-docs" / "qa-screens")
+    display_dir = NEUTRAL_OUTPUT_DIR if args.v102 else DISPLAY_OUTPUT_DIR
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     size = tuple(int(v) for v in args.size.lower().split("x")) if args.size else None
@@ -202,16 +262,17 @@ def main() -> int:
             fake.remember_hw_caps(caps)
         print("hw caps:", ", ".join(caps.encoders()) if hasattr(caps, "encoders") else caps)
     # A realistic-looking folder for the screenshots; mkdir on it is a no-op (nothing is written there).
-    out_dir = Path(DISPLAY_OUTPUT_DIR)
+    out_dir = Path(display_dir)
     _real_mkdir = Path.mkdir
 
     def _mkdir(self, *a, **kw):  # noqa: ANN001, ANN002, ANN003
-        if str(self).startswith(DISPLAY_OUTPUT_DIR):
+        if str(self).startswith(display_dir):
             return None
         return _real_mkdir(self, *a, **kw)
 
     Path.mkdir = _mkdir  # type: ignore[method-assign]
-    cfg.output_dir = DISPLAY_OUTPUT_DIR
+    cfg.output_dir = display_dir
+    cfg.download_playlist = False
 
     thumb_url = make_thumbnail(_tmp / "thumb.png")
     url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
@@ -225,6 +286,11 @@ def main() -> int:
     win.show()
     print("window size:", win.size().toTuple(), "work area:", win.screen().availableGeometry().getRect())
     pump(600)
+    if args.v102:
+        shoot_v102(win, fake, out, thumb_url)
+        win.close()
+        app.quit()
+        return 0
 
     for theme_name, lang in COMBOS:
         apply(theme_name, lang)

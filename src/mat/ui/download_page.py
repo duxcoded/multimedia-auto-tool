@@ -12,6 +12,7 @@ import dataclasses
 import logging
 import os
 import re
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -33,11 +34,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mat.core import paths, settings, theme
+from mat.core import paths, platforms, settings, theme
 from mat.core.i18n import tr
 from mat.ui.backend import backend
 from mat.ui.bus import bus
 from mat.ui.widgets.common import (
+    Badge,
     Banner,
     Card,
     ClampedLabel,
@@ -74,6 +76,7 @@ AUDIO_FORMATS = (("mp3", "download.format_mp3"), ("m4a", "download.format_m4a"),
 DOWNLOAD_ENGINES = ("yt-dlp", "ffmpeg", "ffprobe", "deno")
 PREVIEW_W, PREVIEW_H = 144, 81
 _URL_RE = re.compile(r"^(https?|ftp)://\S+$", re.IGNORECASE)
+PLATFORM_NAMES_SHOWN = 3  # "YouTube · TikTok · X (Twitter) +2"
 
 
 def split_urls(text: str) -> list[str]:
@@ -88,6 +91,72 @@ def split_urls(text: str) -> list[str]:
 
 def looks_like_url(text: str) -> bool:
     return bool(_URL_RE.match(text))
+
+
+def detected_platforms(urls: Iterable[str]) -> list[platforms.Platform]:
+    """Distinct known platforms of the links (first-seen order); unknown sites and non-links are skipped."""
+    found: dict[str, platforms.Platform] = {}
+    for url in urls:
+        if looks_like_url(url):
+            hit = platforms.detect(url)
+            if hit is not None:
+                found.setdefault(hit.key, hit)
+    return list(found.values())
+
+
+def platform_summary(found: Sequence[platforms.Platform], limit: int = PLATFORM_NAMES_SHOWN) -> str:
+    """Brand names joined by " · ", at most *limit* of them, then "+N" ("" when nothing was recognised)."""
+    names = [p.name for p in found]
+    if len(names) > limit:
+        return f"{' · '.join(names[:limit])} +{len(names) - limit}"
+    return " · ".join(names)
+
+
+def _entry_dicts(info: Any) -> list[dict]:
+    raw = getattr(info, "raw", None)
+    entries = raw.get("entries") if isinstance(raw, dict) else None
+    return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+
+def media_thumbnail(info: Any) -> str | None:
+    """Thumbnail of *info*, else of its first entry (a multi-video post has none of its own)."""
+    url = getattr(info, "thumbnail_url", None)
+    if url:
+        return url
+    for entry in _entry_dicts(info):
+        thumbs = entry.get("thumbnails")
+        last = thumbs[-1] if isinstance(thumbs, list) and thumbs else None
+        url = entry.get("thumbnail") or (last.get("url") if isinstance(last, dict) else None)
+        if isinstance(url, str) and url:
+            return url
+    return None
+
+
+def _short_side(fmt: dict) -> int | None:
+    """Same rule as core ``parse_media_info``: short side of a video format (720x1280 -> 720), else
+    its height; ``vcodec`` "none" (audio-only / storyboard) is skipped, ``None`` (unknown) is kept."""
+    if fmt.get("vcodec") == "none":
+        return None
+    w, h = fmt.get("width"), fmt.get("height")
+    h = h if isinstance(h, int) and h > 0 else None
+    if h and isinstance(w, int) and w > 0:
+        return min(w, h)
+    return h
+
+
+def media_heights(info: Any) -> tuple[int, ...]:
+    """Qualities of *info* as the Quality box means them (short side, descending); for a multi-video
+    post (no formats of its own) gathered from its entries' formats."""
+    heights = tuple(getattr(info, "available_heights", ()) or ())
+    if heights:
+        return heights
+    found: set[int] = set()
+    for entry in _entry_dicts(info):
+        for f in entry.get("formats") or ():
+            side = _short_side(f) if isinstance(f, dict) else None
+            if side:
+                found.add(side)
+    return tuple(sorted(found, reverse=True))
 
 
 class DownloadPage(QWidget):
@@ -142,6 +211,16 @@ class DownloadPage(QWidget):
     def _build_links_card(self, parent: QWidget) -> Card:
         card = Card("download.links_title", parent)
         self.links_card = card
+        # Detected platform(s), right after the "Links" title: next to the box it describes, out of the
+        # Analyze/status line (that one reports probe results and errors).
+        self.platform_badge = Badge("neutral", card)  # objectName "badge": styled by the badge QSS
+        self.platform_badge.hide()
+        card.header.insertWidget(1, self.platform_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.platform_hint = ElidedLabel("", parent=card)
+        self.platform_hint.setObjectName("hintLabel")
+        self.platform_hint.hide()
+        card.header.insertWidget(2, self.platform_hint, 1, Qt.AlignmentFlag.AlignVCenter)
+        card.header.setStretch(3, 0)  # the hint takes the free space (elided when narrow)
         row = QHBoxLayout()
         row.setSpacing(16)
 
@@ -406,6 +485,29 @@ class DownloadPage(QWidget):
 
     def _on_urls_changed(self) -> None:
         self._update_footer_hint()
+        self._update_platform_label()
+
+    def _update_platform_label(self) -> None:
+        """Show the recognised platform(s) of the links; nothing for unknown sites (they may still work)."""
+        found = detected_platforms(self._urls())
+        self.platform_badge.setVisible(bool(found))
+        if not found:
+            self.platform_badge.setText("")
+            self.platform_badge.setToolTip("")
+            self.platform_badge.setAccessibleName("")
+            self.platform_hint.setText("")
+            self.platform_hint.hide()
+            return
+        detected = tr("download.platform_detected", names=", ".join(p.name for p in found))
+        self.platform_badge.setText(platform_summary(found))
+        self.platform_badge.setAccessibleName(detected)
+        login = [p.name for p in found if p.needs_login_hint]
+        hint = tr("download.platform_login_hint", names=", ".join(login)) if login else ""
+        self.platform_badge.setToolTip(f"{detected}\n{hint}" if hint else detected)
+        self.platform_badge.setAccessibleDescription(hint)
+        self.platform_hint.setText(hint)
+        self.platform_hint.setAccessibleName(hint)
+        self.platform_hint.setVisible(bool(hint))
 
     def _update_footer_hint(self) -> None:
         n = len(self._urls())
@@ -438,8 +540,8 @@ class DownloadPage(QWidget):
         playlist = self.chk_playlist.isChecked()
         cookies = self.cookies.path()
 
-        def work(_task: Task) -> tuple[str, Any]:
-            return url, mod.probe(url, playlist=playlist, cookies_file=cookies)
+        def work(_task: Task) -> tuple[str, Any, bool]:
+            return url, mod.probe(url, playlist=playlist, cookies_file=cookies), playlist
 
         task = Task(work, name="mat-probe-url")
         task.done.connect(self._on_probe_done)
@@ -454,7 +556,8 @@ class DownloadPage(QWidget):
 
     @Slot(object)
     def _on_probe_done(self, result: Any) -> None:
-        url, info = result
+        url, info, playlist = result
+        self._preview_whole_playlist = bool(playlist)
         self._probed[url] = info
         self._probe_task = None
         self.spinner.stop()
@@ -469,6 +572,7 @@ class DownloadPage(QWidget):
         self._probe_task = None
         self.spinner.stop()
         self.btn_analyze.setEnabled(self._ready)
+        self._clear_preview()  # n8: never leave the previous link's info next to this link's error
         self._analyze_text = lambda: tr_safe(key, **(params or {}))  # re-translated on language switch (n3)
         text = self._analyze_text()
         set_prop(self.analyze_status, "status", "error")
@@ -482,27 +586,45 @@ class DownloadPage(QWidget):
         self.preview_title.setText(title)
         self.preview_uploader.setText(getattr(info, "uploader", "") or "")
         self._preview_info = info
+        self._preview_thumb_url = media_thumbnail(info)
         self._retranslate_preview()
         self._set_preview_thumb(None)
-        thumb_url = getattr(info, "thumbnail_url", None)
-        if thumb_url:
-            loader().request(thumb_url)
+        if self._preview_thumb_url:
+            loader().request(self._preview_thumb_url)
         self.preview_stack.setCurrentIndex(1)
+
+    def _clear_preview(self) -> None:
+        """Back to the empty "Analyze a link to preview..." state."""
+        self._preview_url = ""
+        self._preview_info = None
+        self._preview_thumb_url = None
+        self.preview_title.setText("")
+        self.preview_uploader.setText("")
+        self.preview_duration.setText("")
+        self.preview_formats.setText("")
+        self.preview_stack.setCurrentIndex(0)
 
     def _retranslate_preview(self) -> None:
         info = getattr(self, "_preview_info", None)
         if info is None:
             return
-        if getattr(info, "is_playlist", False):
-            self.preview_duration.setText(tr("download.info_playlist", count=getattr(info, "entries", 0)))
+        count = getattr(info, "entries", 0)
+        # Probed with --no-playlist and still got several items: one post with several videos
+        # (Threads / X carousel). yt-dlp downloads all of them, "whole playlist" ticked or not.
+        multi = getattr(info, "is_playlist", False) and not getattr(self, "_preview_whole_playlist", True)
+        if multi:
+            self.preview_duration.setText(tr("download.info_multi_video", count=count))
+        elif getattr(info, "is_playlist", False):
+            self.preview_duration.setText(tr("download.info_playlist", count=count))
         else:
             self.preview_duration.setText(f"{tr('download.info_duration')}: {format_duration(getattr(info, 'duration', None))}")
-        heights = tuple(getattr(info, "available_heights", ()) or ())
+        lines = []
+        heights = media_heights(info)
         if heights:
-            shown = " · ".join(f"{h}p" for h in heights[:6])
-            self.preview_formats.setText(f"{tr('download.info_formats')}: {shown}")
-        else:
-            self.preview_formats.setText("")
+            lines.append(f"{tr('download.info_formats')}: {' · '.join(f'{h}p' for h in heights[:6])}")
+        if multi:  # full-width, wrapped line: the column next to the thumbnail is too narrow for this
+            lines.append(tr("download.info_multi_video_note", count=count))
+        self.preview_formats.setText("\n".join(lines))
 
     def _set_preview_thumb(self, pix: QPixmap | None) -> None:
         dpr = self.devicePixelRatioF() or 1.0
@@ -513,8 +635,7 @@ class DownloadPage(QWidget):
 
     @Slot(str, QPixmap)
     def _on_thumbnail(self, url: str, pix: QPixmap) -> None:
-        info = getattr(self, "_preview_info", None)
-        if info is not None and getattr(info, "thumbnail_url", None) == url:
+        if getattr(self, "_preview_info", None) is not None and getattr(self, "_preview_thumb_url", None) == url:
             self._set_preview_thumb(pix)
         for row in self.queue_panel.rows():
             if row.property("thumb_url") == url:
@@ -608,7 +729,7 @@ class DownloadPage(QWidget):
         row.bind(job)
         job.finished.connect(self._on_job_done_path)
         job.failed.connect(self._on_job_failed_key)
-        thumb_url = getattr(info, "thumbnail_url", None) if info is not None else None
+        thumb_url = media_thumbnail(info) if info is not None else None
         if thumb_url:
             row.setProperty("thumb_url", thumb_url)
             cached = loader().cached(thumb_url)
@@ -702,6 +823,7 @@ class DownloadPage(QWidget):
         if self.banner.isVisible() or not getattr(self, "_ready", True):
             self._refresh_readiness()
         self._update_footer_hint()
+        self._update_platform_label()
 
     def on_theme_changed(self, *_: object) -> None:
         set_icon(self.btn_paste, "icons/paste.svg", "fg", 16)
@@ -715,6 +837,5 @@ class DownloadPage(QWidget):
         self.output.on_theme_changed()
         self.banner.on_theme_changed()
         self.queue_panel.on_theme_changed()
-        info = getattr(self, "_preview_info", None)
-        url = getattr(info, "thumbnail_url", None) if info is not None else None
+        url = getattr(self, "_preview_thumb_url", None) if getattr(self, "_preview_info", None) is not None else None
         self._set_preview_thumb(loader().cached(url) if url else None)

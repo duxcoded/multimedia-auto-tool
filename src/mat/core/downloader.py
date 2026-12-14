@@ -5,6 +5,8 @@ Layers
   :func:`build_probe_args`, :func:`parse_progress_line`, :func:`classify_error`,
   :func:`parse_media_info`, :func:`format_speed`, :func:`format_eta`.
 * **Blocking helpers** for worker threads: :func:`probe`.
+* :func:`ytdlp_plugin_dir` - the bundled yt-dlp plugins (``resources/ytdlp_plugins``, e.g. the
+  Threads extractor), passed to every yt-dlp run with ``--plugin-dirs``.
 * **Qt objects**: :class:`ProbeWorker`, :class:`DownloadJob`, :class:`DownloadQueue`.
 
 Shared process infrastructure (also used by ``converter`` and ``hwaccel``):
@@ -64,6 +66,7 @@ PRINT_FILEPATH = "after_move:" + FILE_MARKER + "%(filepath)s"
 PRINT_INFO = "before_dl:" + INFO_MARKER + "%(id)s|%(title)s"
 
 PROBE_TIMEOUT = 60.0
+PLUGIN_DIR_NAME = "ytdlp_plugins"  # under resources/: <dir>/<package>/yt_dlp_plugins/extractor/*.py
 _RATE_LIMIT_RE = re.compile(r"^\d+(\.\d+)?[KMGkmg]?$")
 _URL_RE = re.compile(r"^(https?|ftp)://\S+$", re.IGNORECASE)
 
@@ -121,6 +124,14 @@ class FormatInfo:
     acodec: str | None
     filesize: int | None
     note: str
+    width: int | None = None
+
+
+def short_side(width: int | None, height: int | None) -> int | None:
+    """The "p" of a video size as the Quality box means it: the short side (720x1280 -> 720)."""
+    if width and height:
+        return min(width, height)
+    return height or None
 
 
 @dataclass(frozen=True)
@@ -166,8 +177,12 @@ def format_selector(mode: Mode, quality: Quality, container: Container) -> list[
     """Pure. Format-selection arguments.
 
     video best  -> ``-f "bv*+ba/b" --merge-output-format <c>``
-    video H     -> ``-f "bv*[height<=H]+ba/b[height<=H]" --merge-output-format <c>``
-    (webm: webm-compatible streams first, then the generic selector)
+    video H     -> ``-f "bv*+ba/b" -S "res:H" --merge-output-format <c>``: H is a preference that
+                   never makes a download fail. yt-dlp's ``res`` is the *smaller* side of the frame
+                   (720p portrait 720x1280 counts as 720) and the sort prefers the largest format
+                   with res <= H, else the smallest one above H. Formats without a height
+                   (Facebook ``sd``/``hd``) and single-format sites (a Twitch clip) still download.
+    (webm: ``bv*[ext=webm]+ba[ext=webm]`` first, then the generic selector; same ``-S``)
     audio       -> ``-f "ba/b" -x --audio-format <fmt> --audio-quality 0`` - for audio the
     *container* argument is the audio format (mp3 uses ``--audio-quality 320K``).
     """
@@ -175,20 +190,39 @@ def format_selector(mode: Mode, quality: Quality, container: Container) -> list[
         fmt = str(container)
         quality_arg = "320K" if fmt == "mp3" else "0"
         return ["-f", "ba/b", "-x", "--audio-format", fmt, "--audio-quality", quality_arg]
-    h = "" if quality == "best" else f"[height<={int(quality)}]"
-    generic = f"bv*{h}+ba/b{h}"
+    generic = "bv*+ba/b"
+    sort = [] if quality == "best" else ["-S", f"res:{int(quality)}"]
     if container == "webm":
         # prefer webm streams; if the site has none (H.264/AAC only) merge into mkv instead of failing
-        return ["-f", f"bv*{h}[ext=webm]+ba[ext=webm]/{generic}", "--merge-output-format", "webm/mkv"]
-    return ["-f", generic, "--merge-output-format", str(container)]
+        return ["-f", f"bv*[ext=webm]+ba[ext=webm]/{generic}", *sort, "--merge-output-format", "webm/mkv"]
+    return ["-f", generic, *sort, "--merge-output-format", str(container)]
 
 
 def _valid_rate_limit(value: str) -> bool:
     return bool(_RATE_LIMIT_RE.match(value.strip()))
 
 
-def build_ytdlp_args(opts: DownloadOptions, *, ytdlp: Path, ffmpeg_dir: Path, deno: Path) -> list[str]:
-    """Pure. Full yt-dlp command line (``args[0]`` is the executable)."""
+def ytdlp_plugin_dir() -> Path | None:
+    """Bundled yt-dlp plugin folder (``resources/ytdlp_plugins``) or ``None`` if it is missing.
+
+    yt-dlp loads ``<dir>/<package>/yt_dlp_plugins/extractor/*.py`` from it (``--plugin-dirs``).
+    Works from source and from the PyInstaller bundle (:func:`paths.resource`).
+    """
+    d = paths.resource(PLUGIN_DIR_NAME)
+    return d if d.is_dir() else None
+
+
+def _plugin_args(plugin_dir: Path | str | None) -> list[str]:
+    return ["--plugin-dirs", str(plugin_dir)] if plugin_dir else []
+
+
+def build_ytdlp_args(
+    opts: DownloadOptions, *, ytdlp: Path, ffmpeg_dir: Path, deno: Path, plugin_dir: Path | str | None = None
+) -> list[str]:
+    """Pure. Full yt-dlp command line (``args[0]`` is the executable).
+
+    *plugin_dir* (see :func:`ytdlp_plugin_dir`) adds ``--plugin-dirs <dir>``; ``None`` leaves it out.
+    """
     args: list[str] = [
         str(ytdlp),
         "--newline",
@@ -200,6 +234,7 @@ def build_ytdlp_args(opts: DownloadOptions, *, ytdlp: Path, ffmpeg_dir: Path, de
         str(ffmpeg_dir),
         "--js-runtimes",
         f"deno:{deno}",
+        *_plugin_args(plugin_dir),
         "-P",
         str(opts.output_dir),
         "-o",
@@ -240,9 +275,21 @@ def build_ytdlp_args(opts: DownloadOptions, *, ytdlp: Path, ffmpeg_dir: Path, de
     return args
 
 
-def build_probe_args(url: str, playlist: bool, *, ytdlp: Path, deno: Path, cookies_file: str = "") -> list[str]:
-    """Pure. ``yt-dlp -J`` command (``--flat-playlist`` for playlists, else ``--no-playlist``)."""
+def build_probe_args(
+    url: str,
+    playlist: bool,
+    *,
+    ytdlp: Path,
+    deno: Path,
+    cookies_file: str = "",
+    plugin_dir: Path | str | None = None,
+) -> list[str]:
+    """Pure. ``yt-dlp -J`` command (``--flat-playlist`` for playlists, else ``--no-playlist``).
+
+    *plugin_dir* adds ``--plugin-dirs <dir>`` (see :func:`ytdlp_plugin_dir`).
+    """
     args = [str(ytdlp), "-J", "--no-warnings", "--no-colors", "--encoding", "utf-8", "--js-runtimes", f"deno:{deno}"]
+    args += _plugin_args(plugin_dir)
     args.append("--flat-playlist" if playlist else "--no-playlist")
     if cookies_file:
         args += ["--cookies", str(cookies_file)]
@@ -366,10 +413,13 @@ def parse_media_info(data: dict, url: str = "") -> MediaInfo:
                 acodec=acodec,
                 filesize=_int_or_none(f.get("filesize") or f.get("filesize_approx")),
                 note=str(f.get("format_note") or f.get("format") or ""),
+                width=_int_or_none(f.get("width")),
             )
         )
+    # short side, like the Quality box (portrait 720x1280 is "720p"); vcodec None = unknown codec
+    # but sized, so video; "none" = audio-only / storyboard
     heights = sorted(
-        {f.height for f in formats if f.height and f.vcodec and f.vcodec != "none"},
+        {s for f in formats if f.vcodec != "none" and (s := short_side(f.width, f.height))},
         reverse=True,
     )
     thumb = data.get("thumbnail")
@@ -737,7 +787,9 @@ def probe(url: str, playlist: bool = False, cookies_file: str = "", timeout: flo
         raise DownloadError(errors.INVALID_URL, url, url=url)
     ytdlp, _ffdir, deno = _engine_paths()
     cookies = private_cookies_copy(cookies_file)
-    args = build_probe_args(url, playlist, ytdlp=ytdlp, deno=deno, cookies_file=str(cookies or ""))
+    args = build_probe_args(
+        url, playlist, ytdlp=ytdlp, deno=deno, cookies_file=str(cookies or ""), plugin_dir=ytdlp_plugin_dir()
+    )
     log.info("probe: %s", url)
     try:
         res = run_engine(args, timeout)
@@ -750,7 +802,8 @@ def probe(url: str, playlist: bool = False, cookies_file: str = "", timeout: flo
     out, err = _decode(res.stdout), _decode(res.stderr)
     if res.returncode != 0 or not out.strip():
         raw = (err or out).strip()
-        raise DownloadError(classify_error(raw), raw)
+        key, params = errors.classify_ytdlp_failure(raw, url)
+        raise DownloadError(key, raw, **params)
     try:
         data = json.loads(out)
     except ValueError as exc:
@@ -1258,7 +1311,7 @@ class DownloadJob(JobBase):
         cookies = private_cookies_copy(opts.cookies_file)
         try:
             run_opts = replace(opts, cookies_file=str(cookies)) if cookies else opts
-            args = build_ytdlp_args(run_opts, ytdlp=ytdlp, ffmpeg_dir=ffdir, deno=deno)
+            args = build_ytdlp_args(run_opts, ytdlp=ytdlp, ffmpeg_dir=ffdir, deno=deno, plugin_dir=ytdlp_plugin_dir())
             rc = self._run_ytdlp(args)
         finally:
             _drop_file(cookies)
@@ -1278,8 +1331,10 @@ class DownloadJob(JobBase):
             self._finish_done(str(out_dir))
             return
         raw = self.tail_text()
-        key = classify_error(raw)
-        params: dict[str, Any] = {"name": "ffmpeg"} if key == errors.ENGINE_MISSING else {}
+        # "sign in required" names the platform of the link (error.login_required_platform)
+        key, params = errors.classify_ytdlp_failure(raw, url)
+        if key == errors.ENGINE_MISSING:
+            params = {"name": "ffmpeg"}
         self._finish_failed(key, raw, **params)
 
     def _set_final_status(self) -> None:
@@ -1464,5 +1519,7 @@ __all__ = [
     "probe",
     "run_engine",
     "status_for_line",
+    "short_side",
+    "ytdlp_plugin_dir",
 ]
 

@@ -37,15 +37,12 @@ def value_after(args: list[str], flag: str) -> str:
     ("quality", "container", "expected"),
     [
         ("best", "mp4", ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]),
-        ("1080", "mp4", ["-f", "bv*[height<=1080]+ba/b[height<=1080]", "--merge-output-format", "mp4"]),
-        ("2160", "mkv", ["-f", "bv*[height<=2160]+ba/b[height<=2160]", "--merge-output-format", "mkv"]),
-        ("360", "mp4", ["-f", "bv*[height<=360]+ba/b[height<=360]", "--merge-output-format", "mp4"]),
-        (
-            "720",
-            "webm",
-            ["-f", "bv*[height<=720][ext=webm]+ba[ext=webm]/bv*[height<=720]+ba/b[height<=720]",
-             "--merge-output-format", "webm/mkv"],
-        ),
+        ("1080", "mp4", ["-f", "bv*+ba/b", "-S", "res:1080", "--merge-output-format", "mp4"]),
+        ("2160", "mkv", ["-f", "bv*+ba/b", "-S", "res:2160", "--merge-output-format", "mkv"]),
+        ("360", "mp4", ["-f", "bv*+ba/b", "-S", "res:360", "--merge-output-format", "mp4"]),
+        ("720", "webm", ["-f", "bv*[ext=webm]+ba[ext=webm]/bv*+ba/b", "-S", "res:720",
+                         "--merge-output-format", "webm/mkv"]),
+        ("best", "webm", ["-f", "bv*[ext=webm]+ba[ext=webm]/bv*+ba/b", "--merge-output-format", "webm/mkv"]),
     ],
 )
 def test_format_selector_video(quality: str, container: str, expected: list[str]) -> None:
@@ -83,7 +80,7 @@ def test_build_args_always_present() -> None:
 def test_build_args_video_options() -> None:
     a = args_for(quality="1080", container="mp4", subtitles=True, subtitle_langs="vi,en", embed_thumbnail=True,
                  cookies_file=r"C:\c\cookies.txt", rate_limit="5M", playlist=True)
-    assert value_after(a, "-f") == "bv*[height<=1080]+ba/b[height<=1080]"
+    assert value_after(a, "-f") == "bv*+ba/b" and value_after(a, "-S") == "res:1080"
     assert value_after(a, "--merge-output-format") == "mp4"
     assert value_after(a, "--sub-langs") == "vi,en"
     assert "--write-subs" in a and "--embed-subs" in a
@@ -284,8 +281,9 @@ YTDLP_ERRORS = {
         "https://github.com/yt-dlp/yt-dlp/issues",
         "WARNING: [youtube] abc: nsig extraction failed: Some formats may be missing\nERROR: [youtube] abc: "
         "nsig extraction failed: You may experience throttling",
-        "ERROR: unable to download video data: HTTP Error 403: Forbidden",
     ],
+    # 1.0.2: a 403 is the site refusing (Bilibili CDN, TikTok), not necessarily an outdated engine
+    errors.HTTP_FORBIDDEN: ["ERROR: unable to download video data: HTTP Error 403: Forbidden"],
     errors.BOT_CHECK: [
         "ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies "
         "for the authentication.",
@@ -927,3 +925,273 @@ def test_cleanup_stale_tmp_keeps_recent_folders() -> None:
     os.utime(old, (past, past))
     assert dl.cleanup_stale_tmp() == 1
     assert not old.exists() and new.exists()
+
+
+# =============================================================================
+# 1.0.2: bundled yt-dlp plugins (Threads), "sign in" errors name the platform
+# =============================================================================
+
+PLUGINS = Path(r"C:\app\_internal\resources\ytdlp_plugins")
+
+
+def test_plugin_dir_flag_in_download_args() -> None:
+    opts = dl.DownloadOptions(url="https://www.threads.com/@u/post/abc", output_dir=Path(r"C:\out"))
+    a = dl.build_ytdlp_args(opts, ytdlp=EXE, ffmpeg_dir=FFDIR, deno=DENO, plugin_dir=PLUGINS)
+    assert value_after(a, "--plugin-dirs") == str(PLUGINS)
+    assert a.index("--plugin-dirs") < a.index("--") and a[-1] == "https://www.threads.com/@u/post/abc"
+    assert "--plugin-dirs" not in dl.build_ytdlp_args(opts, ytdlp=EXE, ffmpeg_dir=FFDIR, deno=DENO)
+    assert "--plugin-dirs" not in dl.build_ytdlp_args(opts, ytdlp=EXE, ffmpeg_dir=FFDIR, deno=DENO, plugin_dir=None)
+
+
+def test_plugin_dir_flag_in_probe_args() -> None:
+    a = dl.build_probe_args("https://x.y/z", False, ytdlp=EXE, deno=DENO, plugin_dir=PLUGINS)
+    assert value_after(a, "--plugin-dirs") == str(PLUGINS) and a[-2:] == ["--", "https://x.y/z"]
+    assert "--plugin-dirs" not in dl.build_probe_args("https://x.y/z", False, ytdlp=EXE, deno=DENO)
+
+
+def test_ytdlp_plugin_dir_from_resources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    d = dl.ytdlp_plugin_dir()
+    assert d is not None and d == dl.paths.resource("ytdlp_plugins") and d.is_dir()
+    assert list(d.glob("*/yt_dlp_plugins/extractor/*.py")), "no plugin in the bundled folder"
+    # frozen layout: <_MEIPASS>/resources/ytdlp_plugins; missing folder -> no flag at all
+    monkeypatch.setattr(dl.paths, "resource_root", lambda: tmp_path / "resources")
+    assert dl.ytdlp_plugin_dir() is None
+    (tmp_path / "resources" / "ytdlp_plugins").mkdir(parents=True)
+    assert dl.ytdlp_plugin_dir() == tmp_path / "resources" / "ytdlp_plugins"
+
+
+def _fake_engine(seen: dict, rc: int, out: bytes = b"", err: bytes = b""):
+    def run(args, timeout):
+        seen["args"] = args
+        return subprocess.CompletedProcess(args, rc, out, err)
+    return run
+
+
+def test_probe_passes_plugin_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict = {}
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+    monkeypatch.setattr(dl, "run_engine", _fake_engine(seen, 0, b'{"title": "t", "formats": []}'))
+    dl.probe("https://www.threads.com/@u/post/abc")
+    assert value_after(seen["args"], "--plugin-dirs") == str(dl.ytdlp_plugin_dir())
+
+
+LOGIN_LINE = ("ERROR: [Instagram] Cx: Requested content is not available, rate-limit reached or login required. "
+              "Use --cookies, --cookies-from-browser, --username and --password, --netrc-cmd, or --netrc")
+
+
+@pytest.mark.parametrize(
+    ("url", "key", "params"),
+    [
+        ("https://www.instagram.com/reel/Cx/", errors.LOGIN_REQUIRED_PLATFORM, {"platform": "Instagram"}),
+        ("https://m.facebook.com/watch/?v=1", errors.LOGIN_REQUIRED_PLATFORM, {"platform": "Facebook"}),
+        ("https://x.com/u/status/1", errors.LOGIN_REQUIRED_PLATFORM, {"platform": "X (Twitter)"}),
+        ("https://unknown.example/v/1", errors.LOGIN_REQUIRED, {}),
+    ],
+)
+def test_probe_login_error_names_platform(monkeypatch: pytest.MonkeyPatch, url: str, key: str, params: dict) -> None:
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+    monkeypatch.setattr(dl, "run_engine", _fake_engine({}, 1, err=LOGIN_LINE.encode()))
+    with pytest.raises(dl.DownloadError) as ei:
+        dl.probe(url)
+    assert ei.value.key == key and ei.value.params == params and "login required" in ei.value.raw_log
+
+
+def test_probe_other_errors_have_no_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+    monkeypatch.setattr(dl, "run_engine", _fake_engine(
+        {}, 1, err=b"ERROR: [mat:threads] abc: This Threads post has no video"))
+    with pytest.raises(dl.DownloadError) as ei:
+        dl.probe("https://www.threads.com/@u/post/abc")
+    assert ei.value.key == errors.NO_VIDEO and ei.value.params == {}
+
+
+def _run_failing_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str, lines: list[str]) -> tuple:
+    seen: dict = {}
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+
+    def fake_run(self, args):
+        seen["args"] = args
+        for line in lines:
+            self._emit_log(line)
+        return 1
+
+    monkeypatch.setattr(dl.DownloadJob, "_run_ytdlp", fake_run)
+    job = dl.DownloadJob("j", dl.DownloadOptions(url=url, output_dir=tmp_path))
+    failed: list[tuple[str, str]] = []
+    job.failed.connect(lambda k, r: failed.append((k, r)))
+    job.run()
+    return job, seen, failed
+
+
+def test_download_job_passes_plugin_dir_and_names_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    job, seen, failed = _run_failing_job(tmp_path, monkeypatch, "https://www.threads.com/@u/post/abc",
+                                         ["ERROR: [mat:threads] abc: Threads asks to sign in to see this post. "
+                                          "Use --cookies-from-browser or --cookies for the authentication."])
+    assert value_after(seen["args"], "--plugin-dirs") == str(dl.ytdlp_plugin_dir())
+    assert job.state == "failed" and failed[0][0] == errors.LOGIN_REQUIRED_PLATFORM
+    assert job.error_key == errors.LOGIN_REQUIRED_PLATFORM and job.error_params == {"platform": "Threads"}
+    from mat.core import i18n
+
+    t = i18n.Translator()
+    t.load("en")
+    text = t.tr(job.error_key, **job.error_params)
+    assert "Threads" in text and "{platform}" not in text
+
+
+def test_download_job_login_unknown_site_keeps_old_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    job, _seen, _failed = _run_failing_job(tmp_path, monkeypatch, "https://unknown.example/v/1", [LOGIN_LINE])
+    assert job.error_key == errors.LOGIN_REQUIRED and job.error_params == {}
+
+
+def test_download_job_engine_missing_still_names_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    job, _seen, _failed = _run_failing_job(tmp_path, monkeypatch, "https://www.youtube.com/watch?v=1",
+                                           ["ERROR: Postprocessing: ffprobe and ffmpeg not found"])
+    assert job.error_key == errors.ENGINE_MISSING and job.error_params == {"name": "ffmpeg"}
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ("ERROR: [mat:threads] abc: This Threads post has no video", errors.NO_VIDEO),
+        ("ERROR: [Instagram] abc: There is no video in this post", errors.NO_VIDEO),
+        ("ERROR: [mat:threads] abc: This Threads post does not exist or is not public (it may have been deleted)",
+         errors.VIDEO_UNAVAILABLE),
+    ],
+)
+def test_threads_plugin_messages_classify(line: str, key: str) -> None:
+    assert dl.classify_error(line) == key
+
+
+@pytest.mark.parametrize("lang", ["en", "vi"])
+def test_platform_login_text_in_both_languages(lang: str) -> None:
+    from mat.core import i18n
+
+    t = i18n.Translator()
+    t.load(lang)
+    text = t.tr(errors.LOGIN_REQUIRED_PLATFORM, platform="Instagram")
+    assert text.count("Instagram") == 2 and "{" not in text
+    assert t.tr(errors.LOGIN_REQUIRED) != text
+    assert t.tr(errors.NO_VIDEO) != errors.NO_VIDEO
+
+
+# ---- 1.0.2: T0 platform matrix (real yt-dlp 2026.12.06 output, tests/fixtures/ytdlp_*.log) ----------------
+
+
+@pytest.mark.parametrize(
+    ("fixture", "url", "key", "params"),
+    [
+        ("ytdlp_bilibili_403.log", "https://www.bilibili.com/video/BV13x41117TL", errors.HTTP_FORBIDDEN, {}),
+        ("ytdlp_tiktok_403.log", "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+         errors.HTTP_FORBIDDEN, {}),
+        ("ytdlp_format_unavailable.log", "https://www.facebook.com/facebook/videos/10153231379946729/",
+         errors.FORMAT_UNAVAILABLE, {}),
+        ("ytdlp_douyin_fresh_cookies.log", "https://www.douyin.com/video/6961737553342991651",
+         errors.LOGIN_REQUIRED_PLATFORM, {"platform": "Douyin"}),
+        ("ytdlp_vimeo_drm.log", "https://player.vimeo.com/video/76979871", errors.DRM_PROTECTED, {}),
+        ("ytdlp_vimeo_login.log", "https://vimeo.com/76979871", errors.LOGIN_REQUIRED_PLATFORM, {"platform": "Vimeo"}),
+        ("ytdlp_x_no_video.log", "https://x.com/u/status/1087791357756956680", errors.NO_VIDEO, {}),
+        ("ytdlp_zingmp3_vip.log", "https://zingmp3.vn/bai-hat/Xa-Mai-Xa-Bao-Thy/ZWZB9WAB.html",
+         errors.PREMIUM_REQUIRED, {}),
+        # unchanged: Facebook "No video found ... --cookies" stays a login problem, not "no video"
+        ("ytdlp_facebook_login.log", "https://www.facebook.com/reel/999999999999999",
+         errors.LOGIN_REQUIRED_PLATFORM, {"platform": "Facebook"}),
+    ],
+)
+def test_t0_platform_errors_classify(fixture: str, url: str, key: str, params: dict) -> None:
+    raw = (FIX / fixture).read_text("utf-8")
+    assert errors.classify_ytdlp_failure(raw, url) == (key, params)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "ERROR: unable to download video data: HTTP Error 403: Forbidden",
+        "ERROR: [facebook] 1: Requested format is not available. Use --list-formats for a list of available formats",
+    ],
+)
+def test_403_and_missing_format_are_not_engine_outdated(line: str) -> None:
+    assert dl.classify_error(line) != errors.ENGINE_OUTDATED
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ("ERROR: [youtube] a: This video is only available to Music Premium members", errors.PREMIUM_REQUIRED),
+        ("ERROR: [x] a: This video is for premium members only", errors.PREMIUM_REQUIRED),
+        ("ERROR: [youtube] a: Join this channel to get access to members-only content", errors.LOGIN_REQUIRED),
+        ("ERROR: [x] a: This video requires a paid subscription", errors.PREMIUM_REQUIRED),
+        ("ERROR: [x] a: This video is DRM-protected", errors.DRM_PROTECTED),
+        ("ERROR: [youtube] a: Unable to extract nsig function", errors.ENGINE_OUTDATED),  # still outdated
+    ],
+)
+def test_new_rules_edges(line: str, key: str) -> None:
+    assert dl.classify_error(line) == key
+
+
+@pytest.mark.parametrize("key", [errors.PREMIUM_REQUIRED, errors.DRM_PROTECTED, errors.HTTP_FORBIDDEN,
+                                 errors.FORMAT_UNAVAILABLE, errors.NO_VIDEO, errors.LOGIN_REQUIRED_PLATFORM])
+def test_new_keys_in_both_catalogs(key: str) -> None:
+    for lang in ("en", "vi"):
+        data = json.loads((dl.paths.resource(f"i18n/{lang}.json")).read_text("utf-8"))
+        assert data.get(key), f"{key} missing in {lang}.json"
+    assert key in errors.ALL_KEYS
+
+
+# ---- 1.0.2 review: quality is a sort preference; YouTube "no format" after a failed JS challenge ----------
+
+
+@pytest.mark.parametrize(
+    ("fixture", "url", "key"),
+    [
+        # n challenge failed -> only images -> "Requested format is not available": update yt-dlp, not "choose Best"
+        ("ytdlp_youtube_challenge_format.log", "https://www.youtube.com/watch?v=jNQXAC9IVRw", errors.ENGINE_OUTDATED),
+        ("ytdlp_youtube_signature_403.log", "https://www.youtube.com/watch?v=jNQXAC9IVRw", errors.ENGINE_OUTDATED),
+        # without such warnings the neutral keys stay
+        ("ytdlp_format_unavailable.log", "https://www.facebook.com/facebook/videos/10153231379946729/",
+         errors.FORMAT_UNAVAILABLE),
+        ("ytdlp_bilibili_403.log", "https://www.bilibili.com/video/BV13x41117TL", errors.HTTP_FORBIDDEN),
+        ("ytdlp_douyin_fresh_cookies.log", "https://www.douyin.com/video/6961737553342991651",
+         errors.LOGIN_REQUIRED_PLATFORM),  # its 403 WARNING does not matter
+    ],
+)
+def test_outdated_engine_hints_override_format_and_403(fixture: str, url: str, key: str) -> None:
+    assert errors.classify_ytdlp_failure((FIX / fixture).read_text("utf-8"), url)[0] == key
+
+
+def test_site_changed_is_not_engine_outdated() -> None:
+    line = ("ERROR: [mat:threads] abc: Unable to extract Threads post data (page format changed) "
+            "(caused by TypeError(\"'int' object is not iterable\"))")
+    assert dl.classify_error(line) == errors.SITE_CHANGED
+
+
+def test_quality_sort_never_filters() -> None:
+    for q in dl.QUALITIES:
+        a = dl.format_selector("video", q, "mp4")  # type: ignore[arg-type]
+        assert value_after(a, "-f") == "bv*+ba/b"  # same selector for every quality
+        assert ("-S" in a) == (q != "best")
+
+
+def test_no_plugin_flag_when_folder_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict = {}
+    monkeypatch.setattr(dl.paths, "resource_root", lambda: tmp_path / "no-resources")
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+    monkeypatch.setattr(dl, "run_engine", _fake_engine(seen, 0, b'{"title": "t", "formats": []}'))
+    assert dl.ytdlp_plugin_dir() is None
+    dl.probe("https://www.threads.com/@u/post/abc")
+    assert "--plugin-dirs" not in seen["args"]
+    job, seen2, _failed = _run_failing_job(tmp_path, monkeypatch, "https://www.threads.com/@u/post/abc", ["ERROR: x"])
+    assert "--plugin-dirs" not in seen2["args"]
+
+
+def test_parse_media_info_heights_are_the_short_side() -> None:
+    """QA n9: the Quality box means the short side (720 on a portrait post gives 720x1280)."""
+    data = {"formats": [
+        {"format_id": "dash-1", "width": 1080, "height": 1920, "vcodec": "vp9"},
+        {"format_id": "101", "width": 720, "height": 1280},  # vcodec unknown (None): still a video
+        {"format_id": "h-only", "height": 480, "vcodec": "avc1"},  # no width: its height
+        {"format_id": "a", "vcodec": "none", "acodec": "mp4a"},
+        {"format_id": "sb", "width": 160, "height": 90, "vcodec": "none"},  # storyboard
+    ]}
+    mi = dl.parse_media_info(data)
+    assert mi.available_heights == (1080, 720, 480)
+    assert dl.short_side(1920, 1080) == 1080 and dl.short_side(None, 720) == 720 and dl.short_side(640, None) is None

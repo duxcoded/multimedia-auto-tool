@@ -898,3 +898,200 @@ def test_n7_icon_buttons_have_accessible_names(win: QWidget) -> None:
     finally:
         translator.load("en")
         pump()
+
+
+# ---- 1.0.2: detected platform label, multi-video posts, Supported platforms card ---------------------
+
+def _shown(label: QLabel) -> str:
+    return label.full_text() if hasattr(label, "full_text") else label.text()
+
+
+def test_v102_platform_label_single_multi_unknown(win: QWidget) -> None:
+    dp = win.download_page
+    badge, hint = dp.platform_badge, dp.platform_hint
+    assert not badge.isVisibleTo(dp)  # empty box: nothing
+
+    dp.url_edit.setPlainText("https://www.threads.com/@creators/post/DWO52_igL3r")
+    assert badge.isVisibleTo(dp) and badge.text() == "Threads"
+    assert badge.accessibleName() == i18n.tr("download.platform_detected", names="Threads")
+    assert not hint.isVisibleTo(dp)  # Threads downloads anonymously: no cookies hint
+
+    dp.url_edit.setPlainText("https://www.youtube.com/watch?v=a\nhttps://youtu.be/b")
+    assert badge.text() == "YouTube"
+    dp.url_edit.setPlainText("https://www.youtube.com/watch?v=a\nhttps://www.tiktok.com/@u/video/1")
+    assert badge.text() == "YouTube · TikTok"
+    dp.url_edit.setPlainText("https://www.youtube.com/watch?v=a\nhttps://www.tiktok.com/@u/video/1\n"
+                             "https://x.com/u/status/1\nhttps://vimeo.com/1")
+    assert badge.text() == "YouTube · TikTok · X (Twitter) +1"
+    assert badge.accessibleName() == i18n.tr("download.platform_detected",
+                                             names="YouTube, TikTok, X (Twitter), Vimeo")
+
+    dp.url_edit.setPlainText("https://example.org/clip.mp4")  # unknown site: still downloadable, no label
+    assert not badge.isVisibleTo(dp) and not hint.isVisibleTo(dp)
+    assert dp.btn_download.isEnabled()
+
+    dp.url_edit.setPlainText("https://www.instagram.com/reel/abc/\nhttps://www.youtube.com/watch?v=a")
+    assert badge.text() == "Instagram · YouTube"
+    expected = i18n.tr("download.platform_login_hint", names="Instagram")
+    assert hint.isVisibleTo(dp) and _shown(hint) == expected
+    assert hint.property("status") in (None, "")  # a hint, not styled as an error
+    assert expected in badge.toolTip() and badge.accessibleDescription() == expected
+    dp.url_edit.setPlainText("")
+    assert not badge.isVisibleTo(dp) and not hint.isVisibleTo(dp)
+
+
+def test_v102_platform_label_follows_language_and_theme(win: QWidget) -> None:
+    dp = win.download_page
+    translator = i18n.translator()
+    dp.url_edit.setPlainText("https://www.facebook.com/reel/1\nhttps://www.tiktok.com/@u/video/1")
+    en_hint = i18n.tr("download.platform_login_hint", names="Facebook")
+    assert _shown(dp.platform_hint) == en_hint
+    try:
+        translator.load("vi")
+        pump()
+        vi_hint = i18n.tr("download.platform_login_hint", names="Facebook")
+        assert vi_hint != en_hint and _shown(dp.platform_hint) == vi_hint
+        assert dp.platform_badge.text() == "Facebook · TikTok"  # brand names are never translated
+        assert dp.platform_badge.accessibleName() == i18n.tr("download.platform_detected", names="Facebook, TikTok")
+        theme.apply("dark")
+        pump()
+        assert dp.platform_badge.isVisibleTo(dp) and dp.platform_badge.objectName() == "badge"
+    finally:
+        translator.load("en")
+        theme.apply("light")
+        pump()
+
+
+def test_v102_multi_video_post_preview_and_queue(win: QWidget, fake: FakeBackend,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Threads/X post with 2 videos comes back as a playlist even from a --no-playlist probe."""
+    from mat.ui.widgets import thumbnail
+
+    requested: list[str] = []
+    monkeypatch.setattr(thumbnail.loader(), "request", requested.append)
+    dp = win.download_page
+    url = "https://www.threads.com/@creators/post/DWO52_igL3r"
+    entries = [{"id": f"DWO52_igL3r-{n}", "thumbnail": f"https://cdn.example/{n}.jpg",
+                "formats": [{"height": 900, "vcodec": "vp9"}, {"vcodec": "none"}]} for n in (1, 2)]
+    fake.media[url] = make_media_info(url, title="Carousel", thumbnail_url=None, available_heights=(),
+                                      is_playlist=True, entries=2, raw={"_type": "playlist", "entries": entries})
+    dp.chk_playlist.setChecked(False)
+    dp.url_edit.setPlainText(url)
+    dp.btn_analyze.click()
+    assert wait_until(lambda: _shown(dp.preview_title) == "Carousel")
+    assert dp.preview_duration.text() == i18n.tr("download.info_multi_video", count=2)
+    assert i18n.tr("download.info_multi_video_note", count=2) in dp.preview_formats.text()
+    assert "900p" in dp.preview_formats.text()
+    assert requested == ["https://cdn.example/1.jpg"]
+
+    i18n.translator().load("vi")
+    pump()
+    try:
+        assert dp.preview_duration.text() == i18n.tr("download.info_multi_video", count=2)
+    finally:
+        i18n.translator().load("en")
+        pump()
+
+    dp.btn_download.click()  # one job for the post; yt-dlp fetches both videos (checked with the real engine)
+    pump()
+    assert [o.url for o in dp._queue.added] == [url] and dp._queue.added[0].playlist is False  # noqa: SLF001
+    assert dp.queue_panel.rows()[0].property("thumb_url") == "https://cdn.example/1.jpg"
+
+    dp.chk_playlist.setChecked(True)  # a real playlist probe keeps the playlist wording
+    dp.url_edit.setPlainText(url)
+    dp.btn_analyze.click()
+    assert wait_until(lambda: dp.preview_duration.text() == i18n.tr("download.info_playlist", count=2))
+    assert i18n.tr("download.info_multi_video_note", count=2) not in dp.preview_formats.text()
+    dp.chk_playlist.setChecked(False)
+
+
+def test_v102_login_error_names_the_platform_everywhere(win: QWidget, fake: FakeBackend) -> None:
+    from fakes.fake_core import DownloadError
+
+    dp = win.download_page
+    expected = i18n.tr("error.login_required_platform", platform="Instagram")
+    assert "Instagram" in expected and "{platform}" not in expected
+
+    def probe(url: str, playlist: bool = False, cookies_file: str = "", timeout: float = 60.0) -> None:
+        raise DownloadError("error.login_required_platform", "ERROR: login", platform="Instagram")
+
+    original = fake._fake_modules["downloader"].probe  # noqa: SLF001
+    fake._fake_modules["downloader"].probe = probe  # noqa: SLF001
+    try:
+        dp.url_edit.setPlainText("https://www.instagram.com/reel/abc/")
+        dp.btn_analyze.click()
+        assert wait_until(lambda: _shown(dp.analyze_status) == expected)
+    finally:
+        fake._fake_modules["downloader"].probe = original  # noqa: SLF001
+
+    dp.btn_download.click()
+    pump()
+    q = dp._queue  # noqa: SLF001
+    job_id = q.last_id()
+    q.start(job_id)
+    q.fail(job_id, "error.login_required_platform", "ERROR: login", platform="Instagram")
+    pump()
+    row = dp.queue_panel.row(job_id)
+    assert row.error_text() == expected  # red line in the row and the "Show details" dialog text
+
+
+def test_v102_about_lists_supported_platforms(win: QWidget) -> None:
+    from mat.core import platforms
+
+    ap = win.about_page
+    win.show_page(3)
+    pump()
+    names = [p.name for p in platforms.POPULAR]
+    assert [c.text() for c in ap.platform_chips] == names
+    assert all(c.isVisibleTo(ap) and c.accessibleName() == c.text() for c in ap.platform_chips)
+    assert ap.platform_list.accessibleDescription() == ", ".join(names)
+    login = ", ".join(p.name for p in platforms.POPULAR if p.needs_login_hint)
+    translator = i18n.translator()
+    try:
+        for lang in ("en", "vi"):
+            translator.load(lang)
+            pump()
+            assert ap.platforms_card.title.text() == i18n.tr("about.platforms")
+            assert ap.platforms_more.text() == i18n.tr("about.platforms_more")
+            assert ap.platforms_note.text() == i18n.tr("about.platforms_login_note", names=login)
+            assert ap.platform_list.accessibleName() == i18n.tr("about.platforms")
+    finally:
+        translator.load("en")
+        pump()
+    # chips wrap inside the card at the minimum window width: none clipped, none overlapping
+    win.resize(1000, 680)
+    pump(150)
+    box = ap.platform_list.rect()
+    rects = [c.geometry() for c in ap.platform_chips]
+    assert all(box.contains(r) for r in rects)
+    assert not any(a.intersects(b) for i, a in enumerate(rects) for b in rects[i + 1:])
+    assert len({r.y() for r in rects}) >= 2  # wrapped onto several rows
+
+
+
+def test_n8_failed_analyze_clears_previous_preview(win: QWidget, fake: FakeBackend) -> None:
+    """QA n8: a failed Analyze left the previous link's preview (e.g. "2 videos") next to the new error."""
+    dp = win.download_page
+    url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+    fake.media[url] = make_media_info(url, title="Big Buck Bunny")
+    dp.url_edit.setPlainText(url)
+    dp.btn_analyze.click()
+    assert wait_until(lambda: dp.preview_stack.currentIndex() == 1)
+    fake.probe_error = "error.no_video"
+    try:
+        dp.url_edit.setPlainText("https://www.threads.com/@someone/post/TEXTONLY1")
+        dp.btn_analyze.click()
+        assert wait_until(lambda: _shown(dp.analyze_status) == i18n.tr("error.no_video"))
+    finally:
+        fake.probe_error = None
+    assert dp.preview_stack.currentIndex() == 0  # empty "Analyze a link..." state
+    assert dp.preview_empty.text() == i18n.tr("download.preview_empty")
+    assert _shown(dp.preview_title) == "" and dp.preview_formats.text() == ""
+    assert dp.analyze_status.property("status") == "error"  # the error stays on the analyze line
+    i18n.translator().load("vi")  # language switch must not resurrect the old preview
+    pump()
+    try:
+        assert dp.preview_stack.currentIndex() == 0 and dp.preview_duration.text() == ""
+    finally:
+        i18n.translator().load("en")
+        pump()

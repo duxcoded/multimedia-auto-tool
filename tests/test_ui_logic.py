@@ -7,7 +7,15 @@ import pytest
 from mat.core import i18n
 from mat.ui import convert_logic as logic
 from mat.ui.convert_logic import SourceAudio
-from mat.ui.download_page import looks_like_url, split_urls
+from mat.core import platforms
+from mat.ui.download_page import (
+    detected_platforms,
+    looks_like_url,
+    media_heights,
+    media_thumbnail,
+    platform_summary,
+    split_urls,
+)
 from mat.ui.widgets.common import format_date, format_duration, format_size, parse_timecode
 
 
@@ -89,3 +97,74 @@ def test_hw_summary_and_encoder() -> None:
 def test_is_media_file() -> None:
     assert logic.is_media_file("a.MKV") and logic.is_media_file("b.flac")
     assert not logic.is_media_file("notes.txt")
+
+
+# ---- 1.0.2: detected platforms, multi-video posts ------------------------------------------------
+
+def _names(urls: list[str]) -> str:
+    return platform_summary(detected_platforms(urls))
+
+
+def test_platform_summary_single_and_same_platform() -> None:
+    assert _names(["https://www.threads.com/@creators/post/DWO52_igL3r"]) == "Threads"
+    assert _names(["https://www.youtube.com/watch?v=a", "https://youtu.be/b", "https://m.youtube.com/watch?v=c"]) \
+        == "YouTube"
+
+
+def test_platform_summary_several_platforms_keeps_order_and_caps_at_three() -> None:
+    assert _names(["https://www.youtube.com/watch?v=a", "https://www.tiktok.com/@u/video/1"]) == "YouTube · TikTok"
+    many = ["https://x.com/u/status/1", "https://youtu.be/a", "https://vt.tiktok.com/ZS1/",
+            "https://www.reddit.com/r/a/comments/b", "https://vimeo.com/1"]
+    assert _names(many) == "X (Twitter) · YouTube · TikTok +2"
+
+
+def test_platform_summary_ignores_unknown_sites_and_non_links() -> None:
+    assert _names(["https://example.org/video.mp4"]) == ""
+    assert _names(["youtube.com/watch?v=a", "not a link"]) == ""  # not downloadable as typed: no label
+    assert _names(["https://example.org/v", "https://soundcloud.com/a/b"]) == "SoundCloud"
+    assert detected_platforms([]) == []
+
+
+def test_platforms_needing_cookies_are_flagged() -> None:
+    found = detected_platforms(["https://www.instagram.com/reel/abc/", "https://www.youtube.com/watch?v=a"])
+    assert [p.name for p in found if p.needs_login_hint] == ["Instagram"]
+    assert all(platforms.by_key(p.key) is p for p in found)
+
+
+class _Info:
+    def __init__(self, **kw: object) -> None:
+        self.thumbnail_url = None
+        self.available_heights = ()
+        self.raw: dict = {}
+        self.__dict__.update(kw)
+
+
+def test_multi_video_post_thumbnail_and_heights_come_from_entries() -> None:
+    entries = [
+        {"id": "p-1", "thumbnails": [{"url": "https://cdn/1s.jpg"}, {"url": "https://cdn/1.jpg"}],
+         "formats": [{"height": 1920, "vcodec": "vp9"}, {"height": 720}, {"vcodec": "none", "acodec": "mp4a"}]},
+        {"id": "p-2", "thumbnail": "https://cdn/2.jpg", "formats": [{"height": 1280, "vcodec": "avc1"}]},
+    ]
+    info = _Info(raw={"_type": "playlist", "entries": entries})
+    assert media_thumbnail(info) == "https://cdn/1.jpg"
+    assert media_heights(info) == (1920, 1280, 720)
+
+
+def test_single_video_keeps_its_own_thumbnail_and_heights() -> None:
+    info = _Info(thumbnail_url="https://cdn/own.jpg", available_heights=(1080, 720),
+                 raw={"entries": [{"thumbnail": "https://cdn/x.jpg", "formats": [{"height": 2160}]}]})
+    assert media_thumbnail(info) == "https://cdn/own.jpg"
+    assert media_heights(info) == (1080, 720)
+    assert media_thumbnail(_Info(raw={"entries": "junk"})) is None
+    assert media_heights(_Info(raw=None)) == ()
+
+
+def test_multi_video_heights_use_the_short_side_like_core() -> None:
+    """QA n9: portrait entries list 720p for 720x1280, same rule as core parse_media_info."""
+    from mat.core import downloader
+
+    fmts = [{"width": 1080, "height": 1920, "vcodec": "vp9"}, {"width": 720, "height": 1280},
+            {"height": 480, "vcodec": "avc1"}, {"vcodec": "none", "width": 160, "height": 90}]
+    info = _Info(raw={"entries": [{"formats": fmts}]})
+    assert media_heights(info) == (1080, 720, 480)
+    assert downloader.parse_media_info({"formats": fmts}).available_heights == media_heights(info)

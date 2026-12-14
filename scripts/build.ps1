@@ -225,13 +225,17 @@ try {
         $srcRoot = Join-Path $Repo "src"
         $missingMods = @()
         Get-ChildItem -LiteralPath (Join-Path $srcRoot "mat") -Recurse -Filter "*.py" |
-            Where-Object { $_.FullName -notmatch "\\__pycache__\\" -and $_.Name -ne "__main__.py" } |
+            Where-Object { $_.FullName -notmatch "\\__pycache__\\" -and $_.Name -ne "__main__.py" -and
+                           $_.FullName -notmatch "\\mat\\resources\\" } |
             ForEach-Object {
                 $rel = $_.FullName.Substring($srcRoot.Length + 1) -replace "\.py$", "" -replace "\\__init__$", ""
                 $mod = $rel -replace "\\", "."
                 if ($toc -notmatch ("'" + [regex]::Escape($mod) + "'")) { $missingMods += $mod }
             }
         if ($missingMods.Count -gt 0) { throw "modules missing from the bundle: $($missingMods -join ', ')" }
+        # yt-dlp plugins under resources\ are data files read by yt-dlp.exe, not modules of the app.
+        $plugin = Join-Path $PyiDist "$AppFolder\_internal\resources\ytdlp_plugins\mat\yt_dlp_plugins\extractor\mat_threads.py"
+        if (-not (Test-Path -LiteralPath $plugin)) { throw "yt-dlp plugin missing from the bundle: $plugin" }
         Write-Host "    bundle contains every mat.* module"
     }
 
@@ -270,7 +274,8 @@ try {
         if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
         Invoke-Native $py @((Join-Path $Repo "scripts\make_portable_zip.py"), $root, $zip, "--require",
             "$AppFolder.exe", "portable.txt", "licenses/THIRD-PARTY-NOTICES.md", "licenses/GPL-3.0.txt",
-            "engines/ffmpeg.exe", "engines/yt-dlp.exe", "engines/deno.exe", "engines/ffprobe.exe")
+            "engines/ffmpeg.exe", "engines/yt-dlp.exe", "engines/deno.exe", "engines/ffprobe.exe",
+            "_internal/resources/ytdlp_plugins/mat/yt_dlp_plugins/extractor/mat_threads.py")
     }
 
     Invoke-Step "SHA-256 + copy to dist/" {

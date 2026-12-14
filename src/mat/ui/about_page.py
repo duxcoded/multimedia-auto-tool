@@ -1,5 +1,5 @@
-"""AboutPage: identity (name, version, date, author, GitHub), app update, engine versions and
-engine update, third-party licenses.
+"""AboutPage: identity (name, version, date, author, GitHub), app update, supported platforms,
+engine versions and engine update, third-party licenses.
 
 Updater contract (01-architecture section 6): ``check_app_update(current)``,
 ``download_and_install_app(info, progress_cb, cancel, status_cb=)``, ``check_engine_updates()``,
@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mat.core import paths, settings, theme
+from mat.core import paths, platforms, settings, theme
 from mat.core.i18n import tr
 from mat.core.version import app_version, release_date
 from mat.ui.backend import backend
@@ -42,6 +42,7 @@ from mat.ui.widgets.common import (
     Badge,
     Card,
     ElidedLabel,
+    FlowLayout,
     PageHeader,
     Spinner,
     format_date,
@@ -159,6 +160,7 @@ class AboutPage(QWidget):
         lay.addWidget(self.header)
         lay.addWidget(self._build_hero(content))
         lay.addWidget(self._build_update_card(content))
+        lay.addWidget(self._build_platforms_card(content))  # after updates: the update badge leads here
         lay.addWidget(self._build_engines_card(content))
         lay.addWidget(self._build_license_card(content))
         lay.addStretch(1)
@@ -274,6 +276,39 @@ class AboutPage(QWidget):
         self.release_panel.hide()
         card.body.addWidget(self.release_panel)
         return card
+
+    def _build_platforms_card(self, parent: QWidget) -> Card:
+        """Chips with the well-known platforms (wrapping), "...and 1000+ other sites", cookies note."""
+        card = Card("about.platforms", parent)
+        self.platforms_card = card
+        self.platform_list = QWidget(card)
+        self.platform_list.setObjectName("platformList")
+        flow = FlowLayout(self.platform_list, 8, 8)
+        self.platform_chips: list[QLabel] = []
+        for platform in platforms.POPULAR:
+            chip = QLabel(platform.name, self.platform_list)  # brand name: never translated
+            chip.setObjectName("platformChip")
+            chip.setAccessibleName(platform.name)
+            flow.addWidget(chip)
+            self.platform_chips.append(chip)
+        card.body.addWidget(self.platform_list)
+        self.platforms_more = QLabel(card)
+        self.platforms_more.setWordWrap(True)
+        card.body.addWidget(self.platforms_more)
+        self.platforms_note = QLabel(card)
+        self.platforms_note.setObjectName("hintLabel")
+        self.platforms_note.setWordWrap(True)
+        card.body.addWidget(self.platforms_note)
+        return card
+
+    def _retranslate_platforms(self) -> None:
+        names = ", ".join(p.name for p in platforms.POPULAR)
+        self.platform_list.setAccessibleName(tr("about.platforms"))
+        self.platform_list.setAccessibleDescription(names)
+        self.platforms_more.setText(tr("about.platforms_more"))
+        login = [p.name for p in platforms.POPULAR if p.needs_login_hint]
+        self.platforms_note.setText(tr("about.platforms_login_note", names=", ".join(login)) if login else "")
+        self.platforms_note.setVisible(bool(login))
 
     def _build_engines_card(self, parent: QWidget) -> Card:
         card = Card("about.engines", parent)
@@ -861,9 +896,10 @@ class AboutPage(QWidget):
     def retranslate(self) -> None:
         """Refresh every visible string from the active language."""
         self.header.retranslate()
-        for card in (self.update_card, self.engines_card, self.license_card):
+        for card in (self.update_card, self.platforms_card, self.engines_card, self.license_card):
             card.retranslate()
         self._render_identity()
+        self._retranslate_platforms()
         self.btn_check.setText(tr("about.btn_check_updates"))
         self.changelog_title.setText(tr("update.changelog"))
         install_key = "update.open_release_page" if self.is_portable() else "update.btn_download_install"

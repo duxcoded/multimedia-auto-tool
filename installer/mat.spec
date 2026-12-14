@@ -6,6 +6,8 @@ Build (scripts/build.ps1 does this, with work/dist paths on a local drive):
 
 Output: <distpath>/MultimediaAutoTool/MultimediaAutoTool.exe + _internal/
     _internal/resources/{i18n,styles,icons}   <- src/mat/resources  (paths.resource_root())
+    _internal/resources/ytdlp_plugins/...      yt-dlp plugins as .py source files (data, not app modules):
+                                               the external yt-dlp.exe loads them with --plugin-dirs
 Engines are NOT bundled here. Setup.exe installs them straight into
 %LOCALAPPDATA%/MultimediaAutoTool/bin (the only copy; installer/setup.iss); the portable zip ships them in
 <exe dir>/engines, used in place (engines.portable_engines_dir()). Third-party licenses go to <app>/licenses
@@ -96,6 +98,9 @@ _DROP_DIRS = ("qml", "qmltooling", "networkinformation", "position", "sensors", 
 def _keep(entry) -> bool:
     dest = entry[0].replace("\\", "/").lower()
     parts = dest.split("/")
+    # bytecode caches left in src/mat/resources (e.g. ytdlp_plugins after a run from source)
+    if parts[0] == "resources" and ("__pycache__" in parts or parts[-1].endswith(".pyc")):
+        return False
     if parts[-1] in _DROP_NAMES or parts[-1].startswith(_DROP_PREFIXES):
         return False
     if "pyside6" in parts and any(d in parts for d in _DROP_DIRS):
@@ -113,11 +118,12 @@ def _keep(entry) -> bool:
 # --- every module of the package --------------------------------------------------------------
 # ui/backend.py loads mat.core.downloader / converter / updater with importlib (optional backends),
 # which PyInstaller's static analysis cannot see. List the whole package from the file system.
+# src/mat/resources is data: its .py files (yt-dlp plugins) are run by yt-dlp.exe, not imported by the app.
 def _package_modules() -> list[str]:
     mods = []
     for py in sorted(PKG.rglob("*.py")):
         rel = py.relative_to(SRC).with_suffix("")
-        if "__pycache__" in rel.parts or rel.name == "__main__":
+        if "__pycache__" in rel.parts or rel.name == "__main__" or rel.parts[:2] == ("mat", "resources"):
             continue
         parts = rel.parts[:-1] if rel.name == "__init__" else rel.parts
         mods.append(".".join(parts))

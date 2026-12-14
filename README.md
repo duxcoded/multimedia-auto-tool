@@ -1,6 +1,6 @@
 # Multimedia Auto Tool
 
-[![Version](https://img.shields.io/badge/version-1.0.1-2563eb)](https://github.com/duxcoded/multimedia-auto-tool/releases/latest)
+[![Version](https://img.shields.io/badge/version-1.0.2-2563eb)](https://github.com/duxcoded/multimedia-auto-tool/releases/latest)
 [![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4)](#cai-dat)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -16,13 +16,13 @@ Multimedia Auto Tool là ứng dụng Windows giúp bạn tải video và nhạc
 
 ![Trang Tải xuống, giao diện Tối, tiếng Việt](docs/screenshots/download-dark-vi.png)
 
-**Mục lục:** [Tính năng](#tinh-nang) · [Cài đặt](#cai-dat) · [Hướng dẫn nhanh](#huong-dan-nhanh) · [Câu hỏi thường gặp](#cau-hoi-thuong-gap) · [Cho nhà phát triển](#cho-nha-phat-trien) · [Pháp lý & giấy phép](#phap-ly) · [English ↓](#english)
+**Mục lục:** [Tính năng](#tinh-nang) · [Nền tảng hỗ trợ](#nen-tang-ho-tro) · [Cài đặt](#cai-dat) · [Hướng dẫn nhanh](#huong-dan-nhanh) · [Câu hỏi thường gặp](#cau-hoi-thuong-gap) · [Cho nhà phát triển](#cho-nha-phat-trien) · [Pháp lý & giấy phép](#phap-ly) · [English ↓](#english)
 
 <a id="tinh-nang"></a>
 
 ### Tính năng
 
-- **Tải từ hơn 1000 trang** nhờ [yt-dlp](https://github.com/yt-dlp/yt-dlp): YouTube, Facebook (video, Reel, Watch), TikTok, Instagram, X, Vimeo, SoundCloud…
+- **Tải từ hơn 1000 trang** nhờ [yt-dlp](https://github.com/yt-dlp/yt-dlp): YouTube, Facebook (video, Reel, Watch), TikTok, Instagram, Threads, X (Twitter), Vimeo, SoundCloud… (xem [Nền tảng hỗ trợ](#nen-tang-ho-tro)). Dán liên kết là ứng dụng cho biết liên kết thuộc nền tảng nào.
 - **Video tới 4K** và **âm thanh chất lượng cao** (MP3 320 kbps, FLAC, WAV…).
 - Tải cả danh sách phát, tải phụ đề (vi, en), nhúng ảnh bìa, giới hạn tốc độ, dùng tệp cookie cho nội dung cần đăng nhập.
 - **Hàng đợi** tải và chuyển đổi chạy song song, có tiến độ, tốc độ, thời gian còn lại; nút Huỷ, Thử lại, Mở thư mục.
@@ -69,6 +69,26 @@ Tần số mẫu chọn được: Giữ nguyên, 44.1, 48, 96, 192 kHz (tuỳ đ
 
 ![Trang Chuyển đổi với định dạng xuất FLAC 24-bit 96 kHz](docs/screenshots/convert-hires-dark-vi.png)
 
+<a id="nen-tang-ho-tro"></a>
+
+### Nền tảng hỗ trợ
+
+Ứng dụng nhận diện các nền tảng phổ biến dưới đây (danh sách cũng có ở trang **Giới thiệu**). Liên kết từ hơn 1000 trang khác mà yt-dlp hỗ trợ vẫn tải được, chỉ là không hiện tên nền tảng.
+
+YouTube · Facebook · Instagram · Threads · TikTok · X (Twitter) · Reddit · Vimeo · Dailymotion · SoundCloud · Twitch · Pinterest · Bluesky · LinkedIn · Douyin
+
+| Nền tảng | Lưu ý |
+|---|---|
+| Threads | Liên kết `threads.com` hoặc `threads.net`. Bài công khai tải được không cần đăng nhập. Bài có nhiều video: tải tất cả video, bỏ qua ảnh. |
+| Facebook | Nội dung giới hạn (vd. Reel trong nhóm kín) cần [tệp cookie](#tep-cookie). |
+| Instagram | Có thể cần [tệp cookie](#tep-cookie). |
+| Reddit | Có thể báo cần đăng nhập ("Account authentication is required"): dùng [tệp cookie](#tep-cookie). |
+| Vimeo | Liên kết `vimeo.com` yêu cầu đăng nhập: dùng [tệp cookie](#tep-cookie). |
+| LinkedIn | Có thể cần [tệp cookie](#tep-cookie). |
+| Douyin | Cần [tệp cookie](#tep-cookie) mới xuất từ trình duyệt (không nhất thiết phải đăng nhập). |
+
+**Giới hạn hiện tại:** Zing MP3 báo bài hát "chỉ dành cho tài khoản VIP" và Bilibili từ chối cho tải (HTTP 403) khi tải từ Việt Nam. Đây là giới hạn phía trang web; bạn vẫn có thể dán liên kết để thử.
+
 <a id="cai-dat"></a>
 
 ### Cài đặt
@@ -77,21 +97,21 @@ Tần số mẫu chọn được: Giữ nguyên, 44.1, 48, 96, 192 kHz (tuỳ đ
 
 #### Bản cài đặt (khuyên dùng)
 
-1. Mở [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) (Releases) và tải `Multimedia-Auto-Tool-Setup-1.0.1.exe`.
+1. Mở [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) (Releases) và tải `Multimedia-Auto-Tool-Setup-1.0.2.exe`.
 2. Chạy tệp vừa tải. **Không cần quyền quản trị (admin)**: ứng dụng được cài cho riêng tài khoản của bạn vào `%LOCALAPPDATA%\Programs\Multimedia Auto Tool`. Trình cài đặt có tiếng Việt và cho chọn tạo lối tắt ngoài màn hình Desktop.
 3. Nếu Windows hiện **"Windows protected your PC"** (Windows đã bảo vệ PC của bạn): bấm **More info** (Thông tin thêm) → **Run anyway** (Vẫn chạy).
 
 Trình cài đặt chép các thành phần xử lý thẳng vào `%LOCALAPPDATA%\MultimediaAutoTool\bin` (chỉ một bản trên máy) và không bao giờ ghi đè bản mới hơn mà bạn đã cập nhật trong ứng dụng.
 
-> **Vì sao có cảnh báo SmartScreen?** Bản 1.0.1 chưa được ký số (code signing), nên Windows chưa "nhận ra" nhà phát hành. Phần mềm diệt virus cũng có thể quét lâu hơn bình thường ở lần chạy đầu. Nếu muốn chắc tệp không bị sửa, so mã SHA-256 với tệp `.sha256` đi kèm trên trang phát hành:
+> **Vì sao có cảnh báo SmartScreen?** Bản 1.0.2 chưa được ký số (code signing), nên Windows chưa "nhận ra" nhà phát hành. Phần mềm diệt virus cũng có thể quét lâu hơn bình thường ở lần chạy đầu. Nếu muốn chắc tệp không bị sửa, so mã SHA-256 với tệp `.sha256` đi kèm trên trang phát hành:
 >
 > ```powershell
-> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.0.1.exe -Algorithm SHA256
+> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.0.2.exe -Algorithm SHA256
 > ```
 
 #### Bản portable (không cần cài)
 
-1. Tải `Multimedia-Auto-Tool-1.0.1-portable.zip` từ [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
+1. Tải `Multimedia-Auto-Tool-1.0.2-portable.zip` từ [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
 2. Giải nén ra bất kỳ đâu, mở thư mục `Multimedia Auto Tool` và chạy `MultimediaAutoTool.exe`.
 
 Các thành phần xử lý nằm sẵn trong thư mục `engines\` cạnh tệp exe và được dùng tại chỗ. Lưu ý:
@@ -106,9 +126,9 @@ Các thành phần xử lý nằm sẵn trong thư mục `engines\` cạnh tệp
 
 #### Tải video
 
-1. Mở trang **Tải xuống**, dán một hoặc nhiều liên kết vào ô **Liên kết** (mỗi dòng một liên kết), hoặc bấm **Dán**.
+1. Mở trang **Tải xuống**, dán một hoặc nhiều liên kết vào ô **Liên kết** (mỗi dòng một liên kết), hoặc bấm **Dán**. Ứng dụng cho biết liên kết thuộc nền tảng nào (vd. YouTube, Threads).
 2. (Không bắt buộc) Bấm **Phân tích** để xem trước tiêu đề, kênh, thời lượng và các chất lượng có sẵn.
-3. Ở **Tuỳ chọn**, chọn **Video**, chọn **Chất lượng** (vd. 1080p hoặc 4K 2160p) và **Định dạng** (MP4, MKV, WebM).
+3. Ở **Tuỳ chọn**, chọn **Video**, chọn **Chất lượng** (vd. 1080p hoặc 4K 2160p) và **Định dạng** (MP4, MKV, WebM). Nếu video không có đúng chất lượng đã chọn, ứng dụng tải bản gần nhất có sẵn.
 4. Bấm **Tải xuống**. Theo dõi tiến độ trong **Hàng đợi**; xong thì bấm biểu tượng thư mục để mở tệp.
 
 Tệp được lưu mặc định vào `Videos\Multimedia Auto Tool`. Đổi bằng nút **Đổi...** cạnh ô **Lưu vào**, hoặc trong **Cài đặt**.
@@ -117,12 +137,14 @@ Tệp được lưu mặc định vào `Videos\Multimedia Auto Tool`. Đổi b�
 
 Làm như trên nhưng chọn **Âm thanh**, rồi chọn định dạng: **MP3 320 kbps**, **M4A (AAC)**, **FLAC (không suy hao)**, **WAV (không nén)** hoặc **Opus**.
 
-#### Reel Facebook, nhóm kín và nội dung cần đăng nhập
+<a id="tep-cookie"></a>
 
-Một số nội dung chỉ xem được khi đã đăng nhập (Reel trong nhóm kín, video giới hạn độ tuổi, video dành cho hội viên). Ứng dụng không đăng nhập thay bạn mà dùng **tệp cookie** xuất từ trình duyệt:
+#### Facebook, Instagram, Vimeo, Douyin và nội dung cần đăng nhập
+
+Một số nội dung chỉ xem được khi đã đăng nhập (Reel Facebook trong nhóm kín, video giới hạn độ tuổi, video dành cho hội viên). Instagram và Reddit có thể từ chối khi chưa đăng nhập, Vimeo yêu cầu đăng nhập với liên kết `vimeo.com`, còn Douyin cần cookie mới của trình duyệt. Khi gặp trường hợp này, ứng dụng báo rõ nền tảng nào, ví dụ: "Instagram yêu cầu đăng nhập để tải nội dung này…". Ứng dụng không đăng nhập thay bạn mà dùng **tệp cookie** xuất từ trình duyệt:
 
 1. Cài tiện ích **"Get cookies.txt LOCALLY"** cho Chrome, Edge hoặc Firefox.
-2. Đăng nhập trang đó (vd. Facebook) trên trình duyệt và mở đúng trang chứa video.
+2. Đăng nhập trang đó (vd. Facebook, Instagram, Vimeo) trên trình duyệt và mở đúng trang chứa video. Với Douyin, chỉ cần mở trang video trên trình duyệt, không nhất thiết phải đăng nhập.
 3. Bấm biểu tượng tiện ích → **Export** để lưu tệp `cookies.txt` (định dạng Netscape) **chỉ cho trang đang mở**.
 4. Trong ứng dụng, ở dòng **Tệp cookie** bấm **Chọn...** và chọn tệp vừa lưu, rồi bấm **Tải xuống**.
 
@@ -155,7 +177,7 @@ Các trang như YouTube thay đổi thường xuyên. Việc đầu tiên nên l
 Chất lượng "Tốt nhất có sẵn" của YouTube thường dùng chuẩn nén **VP9 hoặc AV1** (kể cả khi tệp có đuôi `.mp4`). Một số trình phát cũ không đọc được. Cách sửa: mở trang **Chuyển đổi**, thêm tệp, chọn định dạng xuất **MP4 H.264 (tương thích nhất)** rồi bấm **Chuyển đổi**.
 
 **Ứng dụng báo nội dung cần đăng nhập, video riêng tư hoặc bị chặn theo khu vực?**
-Nội dung cần đăng nhập: dùng [tệp cookie](#huong-dan-nhanh). Video riêng tư hoặc bị chặn khu vực: ứng dụng không vượt được các giới hạn này.
+Nội dung cần đăng nhập: dùng [tệp cookie](#tep-cookie). Video riêng tư hoặc bị chặn khu vực: ứng dụng không vượt được các giới hạn này.
 
 <a id="du-lieu-log"></a>
 
@@ -230,14 +252,13 @@ Bản phát hành phải là **Latest** (không phải draft hay pre-release) v�
 
 ```
 src/mat/
-  core/          logic không phụ thuộc giao diện: downloader, converter, hwaccel, updater, engines, settings, i18n, theme…
+  core/          logic không phụ thuộc giao diện: downloader, converter, platforms, hwaccel, updater, engines, settings, i18n, theme…
   ui/            PySide6: main_window + các trang Download / Convert / Settings / About, widgets/
-  resources/     i18n/en.json, vi.json · styles/*.qss · icons/
+  resources/     i18n/en.json, vi.json · styles/*.qss · icons/ · ytdlp_plugins/ (plugin yt-dlp: Threads)
 tests/           pytest
 scripts/         fetch_engines.py, fetch_ffmpeg_source.py, gen_notices.py, build.ps1, smoke_core.py…
 installer/       mat.spec (PyInstaller), setup.iss (Inno Setup), languages/, licenses/
 .github/workflows/  ci.yml (kiểm thử mọi lần push), release.yml (tag v* → bản phát hành)
-project-specs/, project-docs/   đặc tả và tài liệu kiến trúc
 ```
 
 <a id="phap-ly"></a>
@@ -279,13 +300,13 @@ Multimedia Auto Tool is a Windows app that downloads video and music from YouTub
 
 ![Download page, Light theme, English](docs/screenshots/download-light-en.png)
 
-**Contents:** [Features](#features) · [Installation](#installation) · [Quick guide](#quick-guide) · [FAQ](#faq) · [For developers](#for-developers) · [Legal & license](#legal) · [Tiếng Việt ↑](#tieng-viet)
+**Contents:** [Features](#features) · [Supported platforms](#supported-platforms) · [Installation](#installation) · [Quick guide](#quick-guide) · [FAQ](#faq) · [For developers](#for-developers) · [Legal & license](#legal) · [Tiếng Việt ↑](#tieng-viet)
 
 <a id="features"></a>
 
 ### Features
 
-- **Download from 1000+ sites** powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp): YouTube, Facebook (video, Reel, Watch), TikTok, Instagram, X, Vimeo, SoundCloud…
+- **Download from 1000+ sites** powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp): YouTube, Facebook (video, Reel, Watch), TikTok, Instagram, Threads, X (Twitter), Vimeo, SoundCloud… (see [Supported platforms](#supported-platforms)). Paste a link and the app tells you which platform it belongs to.
 - **Video up to 4K** and **high-quality audio** (MP3 320 kbps, FLAC, WAV…).
 - Whole playlists, subtitles (vi, en), embedded thumbnails, speed limit, and a cookies file for content that requires signing in.
 - **Queues** for downloads and conversions run in parallel and show progress, speed and time left, with Cancel, Retry and Open folder.
@@ -332,6 +353,26 @@ Available sample rates: Keep original, 44.1, 48, 96, 192 kHz (depending on the p
 
 ![Convert page with the FLAC 24-bit 96 kHz preset](docs/screenshots/convert-hires-light-en.png)
 
+<a id="supported-platforms"></a>
+
+### Supported platforms
+
+The app recognizes the popular platforms below (the list is also on the **About** page). Links from the 1000+ other sites that yt-dlp supports still download; the app just does not show a platform name for them.
+
+YouTube · Facebook · Instagram · Threads · TikTok · X (Twitter) · Reddit · Vimeo · Dailymotion · SoundCloud · Twitch · Pinterest · Bluesky · LinkedIn · Douyin
+
+| Platform | Notes |
+|---|---|
+| Threads | `threads.com` or `threads.net` links. Public posts download without signing in. Posts with several videos: all videos are downloaded, images are skipped. |
+| Facebook | Restricted content (e.g. Reels in private groups) needs a [cookies file](#cookies-file). |
+| Instagram | May need a [cookies file](#cookies-file). |
+| Reddit | May answer "Account authentication is required": use a [cookies file](#cookies-file). |
+| Vimeo | `vimeo.com` links require signing in: use a [cookies file](#cookies-file). |
+| LinkedIn | May need a [cookies file](#cookies-file). |
+| Douyin | Needs a fresh [cookies file](#cookies-file) exported from your browser (signing in is not necessarily required). |
+
+**Current limits:** Zing MP3 songs report "only for VIP accounts" and Bilibili refuses downloads (HTTP 403) from Vietnam. These limits are on the sites' side; you can still paste the link and try.
+
 <a id="installation"></a>
 
 ### Installation
@@ -340,21 +381,21 @@ Available sample rates: Keep original, 44.1, 48, 96, 192 kHz (depending on the p
 
 #### Installer (recommended)
 
-1. Open the [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) page and download `Multimedia-Auto-Tool-Setup-1.0.1.exe`.
+1. Open the [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) page and download `Multimedia-Auto-Tool-Setup-1.0.2.exe`.
 2. Run it. **No admin rights needed**: the app installs for your account only, into `%LOCALAPPDATA%\Programs\Multimedia Auto Tool`. The installer is available in English and Vietnamese and can add a Desktop shortcut.
 3. If Windows shows **"Windows protected your PC"**, click **More info** → **Run anyway**.
 
 The installer copies the engines straight into `%LOCALAPPDATA%\MultimediaAutoTool\bin` (a single copy on the machine) and never overwrites a newer engine you already updated from inside the app.
 
-> **Why the SmartScreen warning?** Version 1.0.1 is not code-signed yet, so Windows does not recognize the publisher. Antivirus software may also take longer than usual to scan it on first run. To make sure the file was not tampered with, compare its SHA-256 with the `.sha256` file on the Releases page:
+> **Why the SmartScreen warning?** Version 1.0.2 is not code-signed yet, so Windows does not recognize the publisher. Antivirus software may also take longer than usual to scan it on first run. To make sure the file was not tampered with, compare its SHA-256 with the `.sha256` file on the Releases page:
 >
 > ```powershell
-> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.0.1.exe -Algorithm SHA256
+> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.0.2.exe -Algorithm SHA256
 > ```
 
 #### Portable version (no install)
 
-1. Download `Multimedia-Auto-Tool-1.0.1-portable.zip` from [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
+1. Download `Multimedia-Auto-Tool-1.0.2-portable.zip` from [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
 2. Extract it anywhere, open the `Multimedia Auto Tool` folder and run `MultimediaAutoTool.exe`.
 
 The engines ship in the `engines\` folder next to the exe and are used in place. Note:
@@ -369,9 +410,9 @@ The engines ship in the `engines\` folder next to the exe and are used in place.
 
 #### Download a video
 
-1. Open the **Download** page, paste one or more links into **Links** (one per line), or click **Paste**.
+1. Open the **Download** page, paste one or more links into **Links** (one per line), or click **Paste**. The app shows which platform each link belongs to (e.g. YouTube, Threads).
 2. (Optional) Click **Analyze** to preview the title, channel, length and available qualities.
-3. Under **Options**, pick **Video**, a **Quality** (e.g. 1080p or 4K 2160p) and a **Container** (MP4, MKV, WebM).
+3. Under **Options**, pick **Video**, a **Quality** (e.g. 1080p or 4K 2160p) and a **Container** (MP4, MKV, WebM). If the video does not offer the exact quality you chose, the app downloads the closest one available.
 4. Click **Download**. Follow the progress in the **Queue**; when it is done, click the folder icon to open the file.
 
 Files are saved to `Videos\Multimedia Auto Tool` by default. Change this with **Change...** next to **Save to**, or in **Settings**.
@@ -380,12 +421,14 @@ Files are saved to `Videos\Multimedia Auto Tool` by default. Change this with **
 
 Same as above, but pick **Audio** and a format: **MP3 320 kbps**, **M4A (AAC)**, **FLAC (lossless)**, **WAV (uncompressed)** or **Opus**.
 
-#### Facebook Reels, private groups and sign-in-only content
+<a id="cookies-file"></a>
 
-Some content is only visible when you are signed in (Reels in private groups, age-restricted or members-only videos). The app never signs in for you; it uses a **cookies file** exported from your browser instead:
+#### Facebook, Instagram, Vimeo, Douyin and sign-in-only content
+
+Some content is only visible when you are signed in (Facebook Reels in private groups, age-restricted or members-only videos). Instagram and Reddit may refuse downloads when you are not signed in, Vimeo requires signing in for `vimeo.com` links, and Douyin needs fresh browser cookies. When this happens, the app names the platform, for example: "Instagram requires signing in to download this content…". The app never signs in for you; it uses a **cookies file** exported from your browser instead:
 
 1. Install the **"Get cookies.txt LOCALLY"** extension for Chrome, Edge or Firefox.
-2. Sign in to the site (e.g. Facebook) in your browser and open the page with the video.
+2. Sign in to the site (e.g. Facebook, Instagram, Vimeo) in your browser and open the page with the video. For Douyin, just open the video page in your browser; signing in is not necessarily required.
 3. Click the extension icon → **Export** to save a `cookies.txt` file (Netscape format) **for the current site only**.
 4. In the app, click **Browse...** on the **Cookies file** row, select that file, then click **Download**.
 
@@ -418,7 +461,7 @@ Sites like YouTube change often. The first thing to try: **About** → **Check e
 YouTube's "Best available" quality is often **VP9 or AV1** (even inside an `.mp4` file), which some older players cannot decode. Fix: open the **Convert** page, add the file, pick the **MP4 H.264 (most compatible)** preset and click **Convert**.
 
 **The app says the content requires sign-in, is private, or is not available in my region?**
-Sign-in required: use a [cookies file](#quick-guide). Private or region-blocked videos: the app cannot bypass these restrictions.
+Sign-in required: use a [cookies file](#cookies-file). Private or region-blocked videos: the app cannot bypass these restrictions.
 
 <a id="data-logs"></a>
 
@@ -493,14 +536,13 @@ The release must be **Latest** (not a draft or pre-release) and the repository m
 
 ```
 src/mat/
-  core/          UI-independent logic: downloader, converter, hwaccel, updater, engines, settings, i18n, theme…
+  core/          UI-independent logic: downloader, converter, platforms, hwaccel, updater, engines, settings, i18n, theme…
   ui/            PySide6: main_window + Download / Convert / Settings / About pages, widgets/
-  resources/     i18n/en.json, vi.json · styles/*.qss · icons/
+  resources/     i18n/en.json, vi.json · styles/*.qss · icons/ · ytdlp_plugins/ (yt-dlp plugin: Threads)
 tests/           pytest
 scripts/         fetch_engines.py, fetch_ffmpeg_source.py, gen_notices.py, build.ps1, smoke_core.py…
 installer/       mat.spec (PyInstaller), setup.iss (Inno Setup), languages/, licenses/
 .github/workflows/  ci.yml (tests on every push), release.yml (tag v* → Release)
-project-specs/, project-docs/   specification and architecture docs (Vietnamese)
 ```
 
 <a id="legal"></a>
