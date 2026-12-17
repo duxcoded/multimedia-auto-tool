@@ -145,6 +145,10 @@ class StreamInfo:
     bitrate: int | None
     language: str | None
     attached_pic: bool = False
+    profile: str = ""  # ffprobe "profile", e.g. "High", "LC", "HE-AAC"; "" = unknown
+    pix_fmt: str = ""  # video only, e.g. "yuv420p10le"
+    codec_tag: str = ""  # container tag, e.g. "avc1"
+    duration: float | None = None  # seconds; None = the container does not say
 
 
 @dataclass(frozen=True)
@@ -155,6 +159,7 @@ class FileInfo:
     format_name: str
     bitrate: int | None
     streams: list[StreamInfo]
+    start_time: float = 0.0  # seconds; Matroska's duration counts from 0, not from here
 
     @property
     def video(self) -> StreamInfo | None:
@@ -213,6 +218,21 @@ def _to_float(v: Any) -> float | None:
         return None
 
 
+def _clock(v: Any) -> float | None:
+    """``"00:01:02.500000000"`` (Matroska ``DURATION`` tag) -> 62.5."""
+    try:
+        h, m, s = str(v).split(":")
+        return _to_float(int(h) * 3600 + int(m) * 60 + float(s))
+    except ValueError:
+        return None
+
+
+def _stream_duration(s: dict) -> float | None:
+    """Length of one stream. Matroska's ``DURATION`` tag is where it ends, so a late start is taken off."""
+    end = _clock((s.get("tags") or {}).get("DURATION"))
+    return _to_float(s.get("duration")) or (_to_float(end - (_to_float(s.get("start_time")) or 0.0)) if end else None)
+
+
 def _rate(v: Any) -> float | None:
     if not v or v in ("0/0", "N/A"):
         return None
@@ -250,6 +270,10 @@ def parse_file_info(data: dict, path: Path) -> FileInfo:
                 bitrate=_to_int(s.get("bit_rate")),
                 language=(s.get("tags") or {}).get("language"),
                 attached_pic=bool((s.get("disposition") or {}).get("attached_pic")),
+                profile=str(s.get("profile") or ""),
+                pix_fmt=str(s.get("pix_fmt") or "") if kind == "video" else "",
+                codec_tag=str(s.get("codec_tag_string") or ""),
+                duration=_stream_duration(s),
             )
         )
     duration = _to_float(fmt.get("duration"))
@@ -262,6 +286,7 @@ def parse_file_info(data: dict, path: Path) -> FileInfo:
         format_name=str(fmt.get("format_name") or ""),
         bitrate=_to_int(fmt.get("bit_rate")),
         streams=streams,
+        start_time=_to_float(fmt.get("start_time")) or 0.0,
     )
 
 
@@ -681,6 +706,62 @@ def _release_output(path: Path | None) -> None:
             _reserved.discard(str(path).lower())
 
 
+def probe_in_job(job: JobBase, path: Path) -> FileInfo | None:
+    """ffprobe as *job*'s child process, so ``job.cancel()`` kills it. ``None`` = cancelled."""
+    proc = job._start_process(probe_args(path), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = proc.communicate(PROBE_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise ConvertError(errors.TIMEOUT, f"ffprobe timed out after {PROBE_TIMEOUT:.0f}s") from exc
+    finally:
+        job._end_process()
+    if job.is_cancelled:
+        return None
+    return parse_probe_output(proc.proc.returncode, out, err, path)
+
+
+def run_ffmpeg_in_job(job: JobBase, args: list[str], duration: float | None,
+                      on_progress: Callable[[float, str, str], None], interval: float = 0.2) -> int:
+    """Run ffmpeg (``-progress pipe:1``) as *job*'s child process and return its exit code.
+
+    stderr goes to the job log; *on_progress* gets ``(pct, speed, eta)``, pct never going backwards.
+    """
+    proc = job._start_process(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.proc.stderr is not None and proc.proc.stdout is not None
+
+    def pump_stderr(stream: Any) -> None:
+        for raw in iter(stream.readline, b""):
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if line:
+                job._emit_log(line)
+
+    t = threading.Thread(target=pump_stderr, args=(proc.proc.stderr,), daemon=True, name="ffmpeg-stderr")
+    t.start()
+    block: dict[str, str] = {}
+    last = 0.0
+    best_pct = 0.0
+    try:
+        for raw in iter(proc.proc.stdout.readline, b""):
+            line = raw.decode("utf-8", "replace").strip()
+            key, sep, value = line.partition("=")
+            if not sep:
+                continue
+            block[key] = value
+            if key == "progress":
+                now = time.monotonic()
+                if value == "end" or now - last >= interval:
+                    last = now
+                    pct, speed, eta = parse_ffmpeg_progress(block, duration)
+                    best_pct = max(best_pct, pct)  # out_time can step back between streams
+                    on_progress(best_pct, speed, eta)
+                block = {}
+        rc = proc.wait()
+        t.join(timeout=5)
+    finally:
+        job._end_process()
+    return rc
+
+
 class ConvertJob(JobBase):
     """One ffmpeg run. ``status_changed``: convert.status.probing | converting | done."""
 
@@ -786,17 +867,7 @@ class ConvertJob(JobBase):
         return self.output_path
 
     def _probe(self, path: Path) -> FileInfo | None:
-        """ffprobe through :meth:`_start_process` so :meth:`cancel` can kill it. ``None`` = cancelled."""
-        proc = self._start_process(probe_args(path), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
-            out, err = proc.communicate(PROBE_TIMEOUT)
-        except subprocess.TimeoutExpired as exc:
-            raise ConvertError(errors.TIMEOUT, f"ffprobe timed out after {PROBE_TIMEOUT:.0f}s") from exc
-        finally:
-            self._end_process()
-        if self._cancel.is_set():
-            return None
-        return parse_probe_output(proc.proc.returncode, out, err, path)
+        return probe_in_job(self, path)
 
     def _run_ffmpeg(self, ffmpeg: Path, opts: ConvertOptions, caps: HwCaps | None) -> tuple[int, bool]:
         assert self.partial_path is not None
@@ -805,40 +876,7 @@ class ConvertJob(JobBase):
         args = build_ffmpeg_args(opts, self.info, caps, ffmpeg=ffmpeg, output_path=self.partial_path)
         duration = effective_duration(opts, self.info)
         self._set_status("convert.status.converting")
-        proc = self._start_process(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        assert proc.proc.stderr is not None and proc.proc.stdout is not None
-
-        def pump_stderr(stream: Any) -> None:
-            for raw in iter(stream.readline, b""):
-                line = raw.decode("utf-8", "replace").rstrip("\r\n")
-                if line:
-                    self._emit_log(line)
-
-        t = threading.Thread(target=pump_stderr, args=(proc.proc.stderr,), daemon=True, name="ffmpeg-stderr")
-        t.start()
-        block: dict[str, str] = {}
-        last = 0.0
-        best_pct = 0.0
-        try:
-            for raw in iter(proc.proc.stdout.readline, b""):
-                line = raw.decode("utf-8", "replace").strip()
-                key, sep, value = line.partition("=")
-                if not sep:
-                    continue
-                block[key] = value
-                if key == "progress":
-                    now = time.monotonic()
-                    if value == "end" or now - last >= self.PROGRESS_INTERVAL:
-                        last = now
-                        pct, speed, eta = parse_ffmpeg_progress(block, duration)
-                        best_pct = max(best_pct, pct)  # out_time can step back between streams
-                        self.progress.emit(best_pct, speed, eta)
-                    block = {}
-            rc = proc.wait()
-            t.join(timeout=5)
-        finally:
-            self._end_process()
-        return rc, is_hw
+        return run_ffmpeg_in_job(self, args, duration, self.progress.emit, self.PROGRESS_INTERVAL), is_hw
 
     def _delete_partial(self) -> None:
         """Remove ffmpeg's partial file. The final name is never touched (it is only created on success)."""
@@ -902,6 +940,8 @@ __all__ = [
     "parse_probe_output",
     "probe_args",
     "probe_file",
+    "probe_in_job",
+    "run_ffmpeg_in_job",
     "scale_filter",
     "select_encoder",
     "upsample_warning",

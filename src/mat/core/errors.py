@@ -6,7 +6,7 @@ engine output for the "Show details" / "Copy log" buttons.
 
 Some keys carry placeholders (``error.engine_missing`` -> ``{name}``, ``error.output_dir`` ->
 ``{path}``, ``error.file_not_found`` -> ``{path}``, ``error.probe_failed`` -> ``{name}``,
-``error.invalid_url`` -> ``{url}``, ``error.login_required_platform`` -> ``{platform}``). The values
+``error.h264_failed`` -> ``{name}``, ``error.invalid_url`` -> ``{url}``, ``error.login_required_platform`` -> ``{platform}``). The values
 are exposed as :attr:`MatError.params` and as ``job.error_params`` on Download/Convert jobs, so the
 UI can call ``tr(key, **params)``. :func:`error_text` does exactly that.
 
@@ -26,6 +26,7 @@ from mat.core import platforms
 
 GENERIC = "error.generic"
 NETWORK = "error.network"
+CERTIFICATE = "error.certificate"  # usually antivirus / company network inspecting HTTPS
 TIMEOUT = "error.timeout"
 CANCELLED = "error.cancelled"
 ENGINE_MISSING = "error.engine_missing"  # {name}
@@ -52,14 +53,15 @@ FILE_NOT_FOUND = "error.file_not_found"  # {path}
 PROBE_FAILED = "error.probe_failed"  # {name}
 FFMPEG_FAILED = "error.ffmpeg_failed"
 HW_ENCODER_FAILED = "error.hw_encoder_failed"
+H264_FAILED = "error.h264_failed"  # {name}; downloaded, but not converted to H.264
 
 ALL_KEYS: frozenset[str] = frozenset(
     {
-        GENERIC, NETWORK, TIMEOUT, CANCELLED, ENGINE_MISSING, ENGINE_OUTDATED, BOT_CHECK, LOGIN_REQUIRED,
+        GENERIC, NETWORK, CERTIFICATE, TIMEOUT, CANCELLED, ENGINE_MISSING, ENGINE_OUTDATED, BOT_CHECK, LOGIN_REQUIRED,
         LOGIN_REQUIRED_PLATFORM, NO_VIDEO, PREMIUM_REQUIRED, DRM_PROTECTED, HTTP_FORBIDDEN, FORMAT_UNAVAILABLE,
         SITE_CHANGED, PRIVATE_VIDEO, GEO_BLOCKED, UNSUPPORTED_URL, VIDEO_UNAVAILABLE,
         AGE_RESTRICTED, RATE_LIMITED, DISK_FULL, OUTPUT_DIR, INVALID_URL, FILE_NOT_FOUND, PROBE_FAILED,
-        FFMPEG_FAILED, HW_ENCODER_FAILED,
+        FFMPEG_FAILED, HW_ENCODER_FAILED, H264_FAILED,
     }
 )
 
@@ -190,6 +192,8 @@ _YTDLP_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             r"unable to decode",
         ),
     ),
+    # before NETWORK, which matches the same lines ("unable to download webpage", "ssl:")
+    (CERTIFICATE, (r"certificate_verify_failed", r"certificateverifyerror", r"curl: \(60\)")),
     (
         NETWORK,
         (
@@ -209,7 +213,6 @@ _YTDLP_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             r"transporterror",
             r"incompleteread",
             r"ssl:",
-            r"certificate_verify_failed",
             r"winerror 100(54|60|61|65)",
             r"giving up after \d+ retries",
         ),

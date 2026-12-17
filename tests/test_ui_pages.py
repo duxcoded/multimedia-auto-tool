@@ -1095,3 +1095,249 @@ def test_n8_failed_analyze_clears_previous_preview(win: QWidget, fake: FakeBacke
     finally:
         i18n.translator().load("en")
         pump()
+
+
+# ---- 1.0.3: "Easy to share (H.264)" option -----------------------------------------------------------
+
+URL_V103 = "https://www.threads.com/@creators/post/DWO52_igL3r"
+
+
+def _saved() -> settings.Settings:
+    """What the next start of the app would read from disk."""
+    return settings.load()
+
+
+def _reopen(win: QWidget) -> QWidget:
+    """A new window built from the settings on disk, as after an app restart."""
+    from mat.ui.main_window import MainWindow
+
+    win.close()
+    settings.set_current(settings.load())
+    again = MainWindow()
+    again.show()
+    pump()
+    return again
+
+
+def test_v103_h264_is_off_by_default_and_changes_nothing(win: QWidget) -> None:
+    dp = win.download_page
+    assert dp.chk_h264.isVisibleTo(dp) and not dp.chk_h264.isChecked()
+    assert dp.container.isEnabled() and dp.lbl_container.isEnabled()
+    set_combo_value(dp.container, "webm")
+    opts = dp.build_options(URL_V103)
+    assert opts.prefer_h264 is False and opts.container == "webm"
+    assert _saved().prefer_h264 is False and _saved().download_container == "webm"
+
+
+@pytest.mark.parametrize("own", ["mp4", "mkv", "webm"])
+def test_v103_h264_locks_format_to_mp4_and_restores_it(win: QWidget, own: str) -> None:
+    dp = win.download_page
+    set_combo_value(dp.container, own)
+    dp.chk_h264.click()
+    assert combo_value(dp.container) == "mp4" and dp.container.currentText() == "MP4"
+    assert not dp.container.isEnabled() and not dp.lbl_container.isEnabled()
+    assert dp.build_options(URL_V103).container == "mp4"
+    set_combo_value(dp.quality, "720")  # any other option saved meanwhile must not leak the forced MP4
+    assert _saved().download_quality == "720" and _saved().prefer_h264 is True
+    assert _saved().download_container == own
+    dp.chk_h264.click()
+    assert combo_value(dp.container) == own and dp.container.isEnabled() and dp.lbl_container.isEnabled()
+    assert _saved().download_container == own and _saved().prefer_h264 is False
+
+
+def test_v103_h264_persists_across_restart_without_touching_format(win: QWidget) -> None:
+    dp = win.download_page
+    set_combo_value(dp.container, "mkv")
+    dp.chk_h264.click()
+    again = _reopen(win)
+    try:
+        dp2 = again.download_page
+        assert dp2.chk_h264.isChecked() and combo_value(dp2.container) == "mp4" and not dp2.container.isEnabled()
+        dp2.chk_playlist.click()  # saves every option
+        assert _saved().download_container == "mkv"
+        dp2.chk_h264.click()
+        assert combo_value(dp2.container) == "mkv" and dp2.container.isEnabled()
+    finally:
+        again.close()
+        again.deleteLater()
+        flush_deletes()
+
+
+def test_v103_h264_in_audio_mode_is_hidden_and_keeps_its_value(win: QWidget) -> None:
+    dp = win.download_page
+    set_combo_value(dp.container, "webm")
+    dp.chk_h264.click()
+    dp.mode.button("audio").click()
+    pump()
+    assert not dp.chk_h264.isVisibleTo(dp) and dp.chk_h264.isChecked()
+    opts = dp.build_options(URL_V103)
+    assert opts.mode == "audio" and opts.prefer_h264 is False
+    assert _saved().prefer_h264 is True and _saved().download_container == "webm"
+
+    again = _reopen(win)  # started in Audio mode: the value and the format are still there
+    try:
+        dp2 = again.download_page
+        assert dp2.mode.value() == "audio" and not dp2.chk_h264.isVisibleTo(dp2)
+        dp2.mode.button("video").click()
+        pump()
+        assert dp2.chk_h264.isVisibleTo(dp2) and dp2.chk_h264.isChecked()
+        assert combo_value(dp2.container) == "mp4" and not dp2.container.isEnabled()
+        assert _saved().download_container == "webm"
+        dp2.chk_h264.click()
+        assert combo_value(dp2.container) == "webm"
+    finally:
+        again.close()
+        again.deleteLater()
+        flush_deletes()
+
+
+def test_v103_h264_language_switch_text_tooltip_and_accessibility(win: QWidget) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QAccessible
+
+    dp = win.download_page
+    set_combo_value(dp.container, "mkv")
+    dp.chk_h264.click()
+    label = {"en": "Easy to share (H.264)", "vi": "Dễ chia sẻ (H.264)"}
+    try:
+        for lang in ("vi", "en"):
+            i18n.translator().load(lang)
+            pump()
+            assert dp.chk_h264.text() == label[lang]
+            assert dp.chk_h264.toolTip() == i18n.tr("download.option_h264_tooltip") and "WhatsApp" in dp.chk_h264.toolTip()
+            iface = QAccessible.queryAccessibleInterface(dp.chk_h264)
+            assert iface.text(QAccessible.Text.Name) == label[lang]
+            assert iface.text(QAccessible.Text.Description) == dp.chk_h264.toolTip().replace("\n", " ")
+            assert dp.chk_h264.isChecked() and combo_value(dp.container) == "mp4" and not dp.container.isEnabled()
+            assert _saved().download_container == "mkv"
+    finally:
+        i18n.translator().load("en")
+        pump()
+    assert dp.chk_h264.focusPolicy() & Qt.FocusPolicy.TabFocus
+
+
+def test_v103_h264_is_keyboard_reachable(win: QWidget) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    dp = win.download_page
+    win.activateWindow()
+    dp.chk_thumbnail.setFocus()
+    QTest.keyClick(dp.chk_thumbnail, Qt.Key.Key_Tab)
+    assert win.focusWidget() is dp.chk_h264
+    QTest.keyClick(dp.chk_h264, Qt.Key.Key_Space)
+    assert dp.chk_h264.isChecked() and not dp.container.isEnabled()
+
+
+@pytest.mark.parametrize("lang", ["en", "vi"])
+def test_v103_option_row_fits_minimum_window(win: QWidget, lang: str) -> None:
+    from PySide6.QtCore import QRect
+
+    i18n.translator().load(lang)
+    try:
+        win.showNormal()
+        dp = win.download_page
+        boxes = [dp.chk_playlist, dp.chk_subtitles, dp.chk_thumbnail, dp.chk_h264]
+        for width in (1500, 1000):  # one row on a wide window; as many as needed at the minimum
+            win.resize(width, 680)
+            pump(200)
+            rects = [c.geometry() for c in boxes]
+            assert all(c.width() >= c.sizeHint().width() for c in boxes)  # text not cut
+            assert all(dp.options_card.rect().contains(r) for r in rects)
+            assert not any(a.intersects(b) for i, a in enumerate(rects) for b in rects[i + 1:])
+            below = QRect(dp.cookies.mapTo(dp.options_card, dp.cookies.rect().topLeft()), dp.cookies.size())
+            assert max(r.bottom() for r in rects) < below.top()
+        card = dp.options_card.layout()
+        assert card.heightForWidth(420) > card.heightForWidth(2000)  # the card grows when the row wraps
+    finally:
+        i18n.translator().load("en")
+        pump()
+
+
+def test_v103_queue_gets_option_and_row_shows_conversion(win: QWidget) -> None:
+    dp = win.download_page
+    set_combo_value(dp.container, "mkv")
+    dp.chk_h264.click()
+    dp.url_edit.setPlainText(URL_V103)
+    dp.btn_download.click()
+    pump()
+    q = dp._queue  # noqa: SLF001
+    assert q.added[-1].prefer_h264 is True and q.added[-1].container == "mp4"
+    jid = q.last_id()
+    row = dp.queue_panel.row(jid)
+    q.start(jid)
+    q.emit_progress(jid, 75.0, "8.4 MiB/s", "")
+    q.emit_status(jid, "download.status.converting_h264")
+    q.emit_progress(jid, 86.0, "2.4x", "00:12")
+    pump()
+    try:
+        for lang, text in (("en", "Converting to H.264..."), ("vi", "Đang chuyển sang H.264...")):
+            i18n.translator().load(lang)
+            pump()
+            assert row.meta_label.full_text().startswith(text) and "2.4x" in row.meta_label.full_text()
+            assert row.state_label.text() == "86%" and row.bar.value() == 860
+    finally:
+        i18n.translator().load("en")
+        pump()
+    assert row.btn_cancel.isVisibleTo(row)
+    row.btn_cancel.click()
+    pump()
+    assert q.cancelled_ids == [jid] and row.state == "cancelled" and row.btn_retry.isVisibleTo(row)
+    row.btn_retry.click()
+    pump()
+    assert q.added[-1].prefer_h264 is True  # a retry keeps the option
+
+
+@pytest.mark.parametrize("name", ["Clip [abc].mp4", "long_name_" * 20 + "[abc].mp4", "Very long title " * 12 + "[abc].mp4"])
+def test_v103_h264_failure_names_the_file_and_does_not_claim_download_failed(win: QWidget, name: str) -> None:
+    from mat.ui.widgets.job_row import LogDialog
+    from mat.ui.widgets.toast import Toast
+
+    dp = win.download_page
+    before = win.size()
+    dp.chk_h264.click()
+    dp.url_edit.setPlainText(URL_V103)
+    dp.btn_download.click()
+    pump()
+    q = dp._queue  # noqa: SLF001
+    jid = q.last_id()
+    q.start(jid)
+    q.fail(jid, "error.h264_failed", "ffmpeg: failed", name=name)
+    pump(150)
+    row = dp.queue_panel.row(jid)
+    text = i18n.tr("error.h264_failed", name=name)
+    assert name in text
+    assert row.error_text() == text and row.meta_label.full_text() == text
+    if row.meta_label.text() != text:  # elided: the whole message is in the tooltip
+        assert row.meta_label.toolTip() == text
+    assert win.size() == before
+    toasts = [t.text for t in Toast.active(win)]
+    assert text in toasts  # not "Download failed: Downloaded, but ..."
+    dlg = LogDialog(row.title_label.full_text(), row.error_text(), row.log_text(), win)
+    dlg.show()
+    pump(100)
+    try:
+        assert dlg.width() <= 760
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        flush_deletes()
+
+
+def test_v103_disk_full_while_converting_is_not_a_failed_download(win):
+    """Any error key: when only the conversion failed, the toast must not say "Download failed"."""
+    from mat.ui.widgets.toast import Toast
+
+    dp = win.download_page
+    reason = i18n.tr("error.disk_full")
+    for conversion_failed, expected in ((True, reason), (False, i18n.tr("download.toast_failed", reason=reason))):
+        dp.url_edit.setPlainText(URL_V103)
+        dp.btn_download.click()
+        pump()
+        q = dp._queue  # noqa: SLF001
+        jid = q.last_id()
+        q.start(jid)
+        q.job(jid).conversion_failed = conversion_failed
+        q.fail(jid, "error.disk_full", "No space left on device")
+        pump(150)
+        assert expected in [t.text for t in Toast.active(win)]

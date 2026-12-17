@@ -12,6 +12,7 @@ remove_requested(job_id)`` and the page forwards them.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -347,6 +348,14 @@ class JobRow(QFrame):
                   self.window()).exec()
 
 
+def breakable(text: str) -> str:
+    """Let a word-wrapped label break very long words (file names without spaces, links).
+
+    Without this the longest word sets the dialog's minimum width: wider than the screen.
+    """
+    return re.sub(r"\S{30}(?=\S)", lambda m: m.group() + "\u200b", text)
+
+
 class LogDialog(QDialog):
     """Read-only error details with a ``Copy log`` button."""
 
@@ -358,11 +367,11 @@ class LogDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(10)
-        head = QLabel(title, self)
+        head = QLabel(breakable(title), self)
         head.setObjectName("cardTitle")
         head.setWordWrap(True)
         lay.addWidget(head)
-        msg = QLabel(message, self)
+        msg = QLabel(breakable(message), self)
         msg.setWordWrap(True)
         msg.setProperty("status", "error")
         lay.addWidget(msg)

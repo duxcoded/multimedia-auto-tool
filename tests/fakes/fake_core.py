@@ -39,6 +39,7 @@ class DownloadOptions:
     subtitles: bool = False
     subtitle_langs: str = "vi,en"
     embed_thumbnail: bool = False
+    prefer_h264: bool = False
     cookies_file: str = ""
     output_dir: Path = field(default_factory=lambda: Path.home() / "Videos" / "Multimedia Auto Tool")
     filename_template: str = "%(title).80s [%(id)s].%(ext)s"
@@ -203,6 +204,7 @@ class FakeJob(QObject):
         self.options = options
         self.title = title
         self.error_params: dict[str, Any] = {}
+        self.conversion_failed = False
         self.used_encoder: str | None = None  # ConvertJob only
         self.state = "queued"
 

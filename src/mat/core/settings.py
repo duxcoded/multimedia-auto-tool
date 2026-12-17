@@ -54,6 +54,7 @@ class Settings:
     download_subtitles: bool = False
     subtitle_langs: str = "vi,en"
     embed_thumbnail: bool = False
+    prefer_h264: bool = False  # video mode: MP4 with H.264 + AAC-LC, converted after the download if needed
     cookies_file: str = ""
     rate_limit: str = ""  # yt-dlp syntax e.g. "5M", "" = unlimited
 

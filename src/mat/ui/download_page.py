@@ -16,7 +16,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import QSignalBlocker, Qt, Slot
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mat.core import paths, platforms, settings, theme
+from mat.core import errors, paths, platforms, settings, theme
 from mat.core.i18n import tr
 from mat.ui.backend import backend
 from mat.ui.bus import bus
@@ -45,6 +45,7 @@ from mat.ui.widgets.common import (
     ClampedLabel,
     ElidedLabel,
     FieldLabel,
+    FlowLayout,
     InfoTip,
     PageHeader,
     PathPicker,
@@ -71,6 +72,7 @@ log = logging.getLogger("mat.ui.download")
 
 QUALITIES = ("best", "2160", "1440", "1080", "720", "480", "360")
 CONTAINERS = ("mp4", "mkv", "webm")
+H264_CONTAINER = "mp4"  # the only format "Easy to share (H.264)" produces
 AUDIO_FORMATS = (("mp3", "download.format_mp3"), ("m4a", "download.format_m4a"), ("flac", "download.format_flac"),
                  ("wav", "download.format_wav"), ("opus", "download.format_opus"))
 DOWNLOAD_ENGINES = ("yt-dlp", "ffmpeg", "ffprobe", "deno")
@@ -167,6 +169,7 @@ class DownloadPage(QWidget):
         self._probed: dict[str, Any] = {}  # url -> MediaInfo
         self._preview_url = ""
         self._queue: Any = None
+        self._container_choice = CONTAINERS[0]  # the user's format; the box may show a forced MP4 instead
         self._build()
         self._load_settings()
         self._connect_queue()
@@ -333,7 +336,7 @@ class DownloadPage(QWidget):
         self.container = QComboBox(card)
         self.container.setMinimumWidth(90)
         fill_combo(self.container, [(c, None, c.upper()) for c in CONTAINERS])
-        self.container.currentIndexChanged.connect(self._save_options)
+        self.container.currentIndexChanged.connect(self._on_container_changed)
         r1.addWidget(self.container)
         self.lbl_audio = FieldLabel("download.audio_format", card)
         r1.addWidget(self.lbl_audio)
@@ -345,16 +348,16 @@ class DownloadPage(QWidget):
         r1.addStretch(1)
         card.body.addLayout(r1)
 
-        # row 2: checkboxes
-        r2 = QHBoxLayout()
-        r2.setSpacing(22)
+        # row 2: checkboxes (wrap onto a second row when the window is narrow)
+        r2 = FlowLayout(h_spacing=22, v_spacing=10)
         self.chk_playlist = QCheckBox(card)
         self.chk_subtitles = QCheckBox(card)
         self.chk_thumbnail = QCheckBox(card)
-        for chk in (self.chk_playlist, self.chk_subtitles, self.chk_thumbnail):
+        self.chk_h264 = QCheckBox(card)  # last: hiding it in Audio mode does not move the others
+        self.chk_h264.toggled.connect(self._apply_container_lock)
+        for chk in (self.chk_playlist, self.chk_subtitles, self.chk_thumbnail, self.chk_h264):
             chk.toggled.connect(self._save_options)
             r2.addWidget(chk)
-        r2.addStretch(1)
         card.body.addLayout(r2)
 
         # rows 3-4: cookies + output folder
@@ -405,11 +408,12 @@ class DownloadPage(QWidget):
         self._loading = True
         self.mode.set_value(s.download_mode if s.download_mode in ("video", "audio") else "video")
         set_combo_value(self.quality, s.download_quality)
-        set_combo_value(self.container, s.download_container)
+        self._container_choice = s.download_container if s.download_container in CONTAINERS else CONTAINERS[0]
         set_combo_value(self.audio_format, s.audio_format)
         self.chk_playlist.setChecked(s.download_playlist)
         self.chk_subtitles.setChecked(s.download_subtitles)
         self.chk_thumbnail.setChecked(s.embed_thumbnail)
+        self.chk_h264.setChecked(s.prefer_h264)
         self.cookies.set_path(s.cookies_file)
         self.output.set_path(str(s.effective_output_dir()))
         self._loading = False
@@ -421,11 +425,12 @@ class DownloadPage(QWidget):
         s = settings.current()
         s.download_mode = self.mode.value()
         s.download_quality = combo_value(self.quality)
-        s.download_container = combo_value(self.container)
+        s.download_container = self._container_choice  # never the MP4 forced by the H.264 option
         s.audio_format = combo_value(self.audio_format)
         s.download_playlist = self.chk_playlist.isChecked()
         s.download_subtitles = self.chk_subtitles.isChecked()
         s.embed_thumbnail = self.chk_thumbnail.isChecked()
+        s.prefer_h264 = self.chk_h264.isChecked()
         s.cookies_file = self.cookies.path()
         settings.save_current()
 
@@ -454,6 +459,24 @@ class DownloadPage(QWidget):
             w.setVisible(video)
         for w in (self.lbl_audio, self.audio_format):
             w.setVisible(not video)
+        self.chk_h264.setVisible(video)  # keeps its value while hidden
+        self._apply_container_lock()
+
+    def _wants_h264(self) -> bool:
+        return self.mode.value() == "video" and self.chk_h264.isChecked()
+
+    def _apply_container_lock(self, *_: object) -> None:
+        """H.264 option on: Format shows MP4 and is disabled; off: back to the user's own format."""
+        locked = self._wants_h264()
+        with QSignalBlocker(self.container):  # not a choice of the user: must not reach the settings
+            set_combo_value(self.container, H264_CONTAINER if locked else self._container_choice)
+        self.container.setEnabled(not locked)
+        self.lbl_container.setEnabled(not locked)
+
+    def _on_container_changed(self, *_: object) -> None:
+        if not self._wants_h264():
+            self._container_choice = combo_value(self.container)
+        self._save_options()
 
     # ===================================================================== readiness
     def _refresh_readiness(self) -> None:
@@ -657,6 +680,7 @@ class DownloadPage(QWidget):
             "subtitles": self.chk_subtitles.isChecked(),
             "subtitle_langs": s.subtitle_langs,
             "embed_thumbnail": self.chk_thumbnail.isChecked(),
+            "prefer_h264": self._wants_h264(),
             "cookies_file": self.cookies.path(),
             "output_dir": Path(self.output.path() or paths.default_output_dir()),
             "filename_template": s.filename_template,
@@ -759,9 +783,14 @@ class DownloadPage(QWidget):
 
     @Slot(str, str)
     def _on_job_failed_key(self, key: str, _raw: str) -> None:
-        params = getattr(self.sender(), "error_params", None)
+        job = self.sender()
+        params = getattr(job, "error_params", None)
         reason = tr_safe(key, **(params if isinstance(params, dict) else {}))
-        Toast.show_message(self, tr("download.toast_failed", reason=reason), "error")
+        # The download succeeded, only the H.264 conversion failed (also: disk full while converting):
+        # "Download failed:" would be wrong.
+        downloaded = key == errors.H264_FAILED or bool(getattr(job, "conversion_failed", False))
+        text = reason if downloaded else tr("download.toast_failed", reason=reason)
+        Toast.show_message(self, text, "error")
         self.queue_panel.refresh()
 
     def _on_cancel(self, job_id: str) -> None:
@@ -811,6 +840,11 @@ class DownloadPage(QWidget):
         self.chk_playlist.setText(tr("download.option_playlist"))
         self.chk_subtitles.setText(tr("download.option_subtitles"))
         self.chk_thumbnail.setText(tr("download.option_thumbnail"))
+        self.chk_h264.setText(tr("download.option_h264"))
+        self.chk_h264.setAccessibleName(tr("download.option_h264"))
+        h264_tip = tr("download.option_h264_tooltip")
+        self.chk_h264.setToolTip(h264_tip)
+        self.chk_h264.setAccessibleDescription(h264_tip.replace("\n", " "))
         self.cookies.retranslate()
         self.cookies_tip.retranslate()
         self.output.retranslate()

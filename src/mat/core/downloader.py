@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
-from mat.core import engines, errors, paths
+from mat.core import engines, errors, paths, trust
 from mat.core.errors import MatError
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -68,6 +68,7 @@ PRINT_INFO = "before_dl:" + INFO_MARKER + "%(id)s|%(title)s"
 PROBE_TIMEOUT = 60.0
 PLUGIN_DIR_NAME = "ytdlp_plugins"  # under resources/: <dir>/<package>/yt_dlp_plugins/extractor/*.py
 _RATE_LIMIT_RE = re.compile(r"^\d+(\.\d+)?[KMGkmg]?$")
+_TEMPLATE_ID_RE = re.compile(r"(?<!%)(?:%%)*%\(id\)s")  # "%%(id)s" is plain text; "%(id).5s" is cut
 _URL_RE = re.compile(r"^(https?|ftp)://\S+$", re.IGNORECASE)
 
 
@@ -91,6 +92,16 @@ class DownloadOptions:
     output_dir: Path = field(default_factory=lambda: Path.home() / "Videos" / "Multimedia Auto Tool")
     filename_template: str = "%(title).80s [%(id)s].%(ext)s"
     rate_limit: str = ""  # --limit-rate 5M ; "" = unlimited
+    prefer_h264: bool = False  # video mode only: the result is always MP4 with H.264 + AAC-LC
+
+    @property
+    def wants_h264(self) -> bool:
+        return self.prefer_h264 and self.mode == "video"
+
+    @property
+    def names_have_id(self) -> bool:
+        """The template has the whole ``%(id)s``: the same file name means the same video."""
+        return not self.filename_template or bool(_TEMPLATE_ID_RE.search(self.filename_template))
 
     @classmethod
     def from_settings(cls, url: str, s: "Settings") -> "DownloadOptions":
@@ -111,6 +122,7 @@ class DownloadOptions:
             output_dir=s.effective_output_dir(),
             filename_template=s.filename_template,
             rate_limit=s.rate_limit,
+            prefer_h264=bool(s.prefer_h264),
         )
 
 
@@ -173,7 +185,7 @@ class DownloadError(MatError):
 # =============================================================================
 
 
-def format_selector(mode: Mode, quality: Quality, container: Container) -> list[str]:
+def format_selector(mode: Mode, quality: Quality, container: Container, prefer_h264: bool = False) -> list[str]:
     """Pure. Format-selection arguments.
 
     video best  -> ``-f "bv*+ba/b" --merge-output-format <c>``
@@ -185,17 +197,44 @@ def format_selector(mode: Mode, quality: Quality, container: Container) -> list[
     (webm: ``bv*[ext=webm]+ba[ext=webm]`` first, then the generic selector; same ``-S``)
     audio       -> ``-f "ba/b" -x --audio-format <fmt> --audio-quality 0`` - for audio the
     *container* argument is the audio format (mp3 uses ``--audio-quality 320K``).
+
+    *prefer_h264* (video) -> ``-S "vcodec:h264,res[:H],acodec:aac"`` and always mp4. Still only a
+    sort order: a source without H.264 downloads anyway and is converted afterwards (``core.h264``).
+    yt-dlp ranks codecs older than H.264 right below it, above VP9/AV1: :data:`_NOT_OLD_CODEC` takes
+    those only when there is nothing else. Codecs MP4 cannot hold are merged into mkv.
     """
     if mode == "audio":
         fmt = str(container)
         quality_arg = "320K" if fmt == "mp3" else "0"
         return ["-f", "ba/b", "-x", "--audio-format", fmt, "--audio-quality", quality_arg]
     generic = "bv*+ba/b"
+    if prefer_h264:
+        res = "res" if quality == "best" else f"res:{int(quality)}"
+        modern = f"bv*{_NOT_OLD_CODEC}+ba/b{_NOT_OLD_CODEC}/{generic}"
+        return ["-f", modern, "-S", f"vcodec:h264,{res},acodec:aac", "--merge-output-format", "mp4/mkv"]
     sort = [] if quality == "best" else ["-S", f"res:{int(quality)}"]
     if container == "webm":
         # prefer webm streams; if the site has none (H.264/AAC only) merge into mkv instead of failing
         return ["-f", f"bv*[ext=webm]+ba[ext=webm]/{generic}", *sort, "--merge-output-format", "webm/mkv"]
     return ["-f", generic, *sort, "--merge-output-format", str(container)]
+
+
+# "?": a format whose codec is unknown is kept (often H.264, e.g. Facebook "hd")
+_NOT_OLD_CODEC = "".join(f"[vcodec!^=?{c}]" for c in ("vp8", "vp08", "theora", "h263", "s263", "mp4v"))
+H264_SUFFIX = " (H.264)"
+_TEMPLATE_EXT_RE = re.compile(r"\.(?:%\(ext\b[^)]*\)[^A-Za-z\\/]*[A-Za-z]|mp4|m4v|mov|mkv|webm)$", re.IGNORECASE)
+
+
+def h264_template(template: str) -> str:
+    """Pure. Put :data:`H264_SUFFIX` before the extension of a yt-dlp output template.
+
+    Without it ``--no-overwrites`` would make yt-dlp keep an earlier VP9 copy of the same name. The
+    suffix is outside ``%(title).80s``, so a long title cannot cut it off. A template without an
+    extension gets one: the result must be recognisable as MP4.
+    """
+    m = _TEMPLATE_EXT_RE.search(template)
+    stem, ext = (template[: m.start()], m.group(0)) if m else (template, ".%(ext)s")
+    return template if stem.endswith(H264_SUFFIX) else f"{stem}{H264_SUFFIX}{ext}"
 
 
 def _valid_rate_limit(value: str) -> bool:
@@ -223,8 +262,12 @@ def build_ytdlp_args(
 
     *plugin_dir* (see :func:`ytdlp_plugin_dir`) adds ``--plugin-dirs <dir>``; ``None`` leaves it out.
     """
+    template = opts.filename_template or "%(title).80s [%(id)s].%(ext)s"
+    if opts.wants_h264:
+        template = h264_template(template)
     args: list[str] = [
         str(ytdlp),
+        *trust.YTDLP_ARGS,
         "--newline",
         "--no-colors",
         "--progress",
@@ -238,7 +281,7 @@ def build_ytdlp_args(
         "-P",
         str(opts.output_dir),
         "-o",
-        opts.filename_template or "%(title).80s [%(id)s].%(ext)s",
+        template,
         "--no-overwrites",
         "--windows-filenames",
         "--encoding",
@@ -260,12 +303,18 @@ def build_ytdlp_args(
         args += format_selector("audio", "best", opts.audio_format)  # type: ignore[arg-type]
         thumb_ok = opts.audio_format in THUMBNAIL_AUDIO_FORMATS
     else:
-        args += format_selector("video", opts.quality, opts.container)
+        args += format_selector("video", opts.quality, opts.container, opts.wants_h264)
         thumb_ok = opts.container in THUMBNAIL_CONTAINERS
         if opts.subtitles:
-            args += ["--write-subs", "--sub-langs", opts.subtitle_langs or "vi,en", "--embed-subs"]
+            args += ["--write-subs", "--sub-langs", opts.subtitle_langs or "vi,en"]
+            if not opts.wants_h264:  # it would rewrite a file that was already there: core.h264 embeds them
+                args.append("--embed-subs")
 
-    if opts.embed_thumbnail and thumb_ok:
+    if opts.embed_thumbnail and opts.wants_h264:
+        # Only write the picture; core.h264 embeds it. yt-dlp's --embed-thumbnail fails on webm and
+        # rewrites a file that was already there. Empty pl_thumbnail: no picture for the playlist itself.
+        args += ["--write-thumbnail", "-o", "pl_thumbnail:"]
+    elif opts.embed_thumbnail and thumb_ok:
         args.append("--embed-thumbnail")
     if opts.cookies_file:
         args += ["--cookies", str(opts.cookies_file)]
@@ -288,7 +337,10 @@ def build_probe_args(
 
     *plugin_dir* adds ``--plugin-dirs <dir>`` (see :func:`ytdlp_plugin_dir`).
     """
-    args = [str(ytdlp), "-J", "--no-warnings", "--no-colors", "--encoding", "utf-8", "--js-runtimes", f"deno:{deno}"]
+    args = [
+        str(ytdlp), *trust.YTDLP_ARGS, "-J", "--no-warnings", "--no-colors", "--encoding", "utf-8",
+        "--js-runtimes", f"deno:{deno}",
+    ]
     args += _plugin_args(plugin_dir)
     args.append("--flat-playlist" if playlist else "--no-playlist")
     if cookies_file:
@@ -546,6 +598,7 @@ class _WinJob:
 
 
 PROC_TMP_PREFIX = "proc-"
+COVER_TMP_PREFIX = "cover-"  # core.h264
 
 
 def _private_tmp() -> Path | None:
@@ -571,7 +624,8 @@ def _remove_private_tmp(tmp: Path) -> None:
 
 
 def cleanup_stale_tmp(max_age_s: float = 12 * 3600) -> int:
-    """Start-up housekeeping: delete ``proc-*`` folders older than *max_age_s* (left by a crash). Never raises."""
+    """Start-up housekeeping: delete ``proc-*`` folders and ``cover-*`` files older than *max_age_s*
+    (left by a crash). Never raises."""
     removed = 0
     try:
         now = time.time()
@@ -580,6 +634,13 @@ def cleanup_stale_tmp(max_age_s: float = 12 * 3600) -> int:
                 if d.is_dir() and now - d.stat().st_mtime > max_age_s:
                     shutil.rmtree(d, ignore_errors=True)
                     removed += not d.exists()
+            except OSError:
+                pass
+        for f in paths.temp_dir().glob(f"{COVER_TMP_PREFIX}*"):
+            try:
+                if f.is_file() and now - f.stat().st_mtime > max_age_s:
+                    f.unlink()
+                    removed += 1
             except OSError:
                 pass
     except Exception:  # noqa: BLE001
@@ -637,7 +698,8 @@ class ProcessTree:
     """
 
     def __init__(self, args: list[str], *, stdout: Any = subprocess.PIPE, stderr: Any = subprocess.STDOUT,
-                 cwd: str | os.PathLike[str] | None = None) -> None:
+                 cwd: str | os.PathLike[str] | None = None, ca_bundle: bool = False) -> None:
+        """*ca_bundle*: for yt-dlp, see :mod:`mat.core.trust`; *args* must then hold absolute paths only."""
         self.args = args
         kw = engines.popen_kwargs()
         # Private TEMP per process tree: yt-dlp.exe is a PyInstaller onefile exe that unpacks ~30 MB into
@@ -647,19 +709,30 @@ class ProcessTree:
             env = dict(os.environ)
             env["TMP"] = env["TEMP"] = str(self._tmp)
             kw["env"] = env
+            name = trust.write_bundle(self._tmp) if ca_bundle else None
+            if name is not None:
+                env[trust.ENV_VAR] = name
+                cwd, ca_bundle = self._tmp, False
+        if ca_bundle:  # no bundle: yt-dlp's own certifi is safer than the Windows store alone
+            self.args = args = trust.without_ytdlp_args(args)
         suspended = sys.platform == "win32"
         if suspended:
             # Start suspended, join the job, then resume: otherwise a fast child (the PyInstaller bootloader
             # of yt-dlp.exe) can spawn its own child before it is in the job, and that one would survive kill().
             kw["creationflags"] = kw.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED
-        self.proc = subprocess.Popen(
-            args,
-            stdin=subprocess.DEVNULL,
-            stdout=stdout,
-            stderr=stderr,
-            cwd=cwd,
-            **kw,
-        )
+        try:
+            self.proc = subprocess.Popen(
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=stderr,
+                cwd=cwd,
+                **kw,
+            )
+        except OSError:  # not a program, blocked by antivirus...: nobody will call close()
+            if self._tmp is not None:
+                _remove_private_tmp(self._tmp)
+            raise
         try:
             self._job = _WinJob.for_process(self.proc)
         finally:
@@ -716,9 +789,9 @@ class ProcessTree:
         return out or b"", err or b""
 
 
-def run_engine(args: list[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
+def run_engine(args: list[str], timeout: float, *, ca_bundle: bool = False) -> subprocess.CompletedProcess[bytes]:
     """Run an engine to completion (stdout/stderr captured), killing the tree on timeout."""
-    pt = ProcessTree(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    pt = ProcessTree(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, ca_bundle=ca_bundle)
     out, err = pt.communicate(timeout)
     return subprocess.CompletedProcess(args, pt.proc.returncode, out, err)
 
@@ -774,7 +847,7 @@ def _engine_paths() -> tuple[Path, Path, Path]:
         p = engines.find(name)
         if p is None:
             raise DownloadError(errors.ENGINE_MISSING, f"engine not found: {name}", name=name)
-        found[name] = p
+        found[name] = p.absolute()  # yt-dlp runs in another folder (ProcessTree, ca_bundle)
     return found["yt-dlp"], found["ffmpeg"].parent, found["deno"]
 
 
@@ -792,7 +865,7 @@ def probe(url: str, playlist: bool = False, cookies_file: str = "", timeout: flo
     )
     log.info("probe: %s", url)
     try:
-        res = run_engine(args, timeout)
+        res = run_engine(args, timeout, ca_bundle=True)
     except subprocess.TimeoutExpired as exc:
         raise DownloadError(errors.TIMEOUT, f"yt-dlp -J timed out after {timeout:.0f}s") from exc
     except OSError as exc:
@@ -998,12 +1071,17 @@ class JobQueueBase(QObject):
         self._order: list[str] = []
         self._pending: collections.deque[str] = collections.deque()
         self._threads: dict[str, QThread] = {}
+        self._held: dict[str, Any] = {}  # _exclusive_key of every job in _threads, also after remove()
         self._running: set[str] = set()
 
     # ---- to implement -----------------------------------------------------------------
 
     def _create_job(self, job_id: str, options: Any, **kw: Any) -> JobBase:  # pragma: no cover
         raise NotImplementedError
+
+    def _exclusive_key(self, options: Any) -> Any:
+        """Jobs with the same key never run at the same time; ``None`` = no restriction."""
+        return None
 
     # ---- API ------------------------------------------------------------------------
 
@@ -1093,12 +1171,22 @@ class JobQueueBase(QObject):
     # ---- internals ----------------------------------------------------------------
 
     def _schedule(self) -> None:
-        while self._pending and len(self._running) < self._max_parallel:
-            job_id = self._pending.popleft()
-            job = self._jobs.get(job_id)
-            if job is None:
-                continue
-            self._start(job)
+        while len(self._running) < self._max_parallel:
+            # A job that has to wait for another one stays queued and lets the next job pass. Keys are held
+            # until the thread ends: a job still cleans up for a moment after its terminal signal.
+            busy = set(self._held.values()) - {None}
+            job_id = next((j for j in self._pending if self._key_of(self._jobs[j]) not in busy), None)
+            if job_id is None:
+                return
+            self._pending.remove(job_id)
+            self._start(self._jobs[job_id])
+
+    def _key_of(self, job: JobBase) -> Any:
+        try:
+            return self._exclusive_key(job.options)
+        except Exception:  # noqa: BLE001 - one odd job must not stop the queue; it fails on its own
+            log.warning("no exclusive key for job %s", job.job_id, exc_info=True)
+            return None
 
     def _start(self, job: JobBase) -> None:
         job_id = job.job_id
@@ -1116,6 +1204,7 @@ class JobQueueBase(QObject):
         job.cancelled.connect(thread.quit)
         thread.finished.connect(self._on_thread_finished_sig)
         self._threads[job_id] = thread
+        self._held[job_id] = self._key_of(job)
         self._running.add(job_id)
         job.state = "running"
         thread.start()
@@ -1153,10 +1242,13 @@ class JobQueueBase(QObject):
         if job_id is None:
             return
         self._threads.pop(job_id, None)
+        self._held.pop(job_id, None)
         if isinstance(thread, QThread):
             thread.deleteLater()
         if job_id in self._running:  # job ended without a terminal signal (should not happen)
             self._on_job_end(job_id, "failed")
+        else:
+            self._schedule()  # a job may have been waiting for this thread
 
     def _check_idle(self) -> None:
         if not self._running and not self._pending:
@@ -1171,9 +1263,11 @@ _RE_DEST = re.compile(r"^\[(?:download|ExtractAudio|VideoConvertor|VideoRemuxer)
 _RE_MERGE = re.compile(r'^\[Merger\] Merging formats into "(.+)"$')
 _RE_THUMB = re.compile(r"^\[info\] Writing video thumbnail \S+ to: (.+)$")
 _RE_SUBS = re.compile(r"^\[info\] Writing video subtitles to: (.+)$")
+_RE_SUBS_PRESENT = re.compile(r"^\[info\] Video subtitle (\S+) is already present$")
 _RE_ALREADY = re.compile(r"^\[download\] (.+) has already been downloaded")
 _RE_FORMATS = re.compile(r"^\[info\] \S+: Downloading (\d+) format\(s\): (\S+)")
 STATUS_PARTIAL = "download.status.partial"
+STATUS_CONVERTING_H264 = "download.status.converting_h264"
 _RE_ITEM = re.compile(r"^\[download\] Downloading item (\d+) of (\d+)")
 _SUB_EXTS = (".vtt", ".srt", ".ass", ".ssa", ".ttml", ".json3", ".srv1", ".srv2", ".srv3", ".lrc")
 _FORMAT_ID_RE = re.compile(r"\.f(\d+|hls-[\w.-]+|dash-[\w.-]+|http-[\w.-]+)(-[\w]+)?$")
@@ -1278,10 +1372,19 @@ class _ProgressTracker:
         return self.best
 
 
+def _path_key(path: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
 class DownloadJob(JobBase):
-    """One yt-dlp run. Signals: see :class:`JobBase`; ``finished`` carries the final file path."""
+    """One yt-dlp run. Signals: see :class:`JobBase`; ``finished`` carries the final file path.
+
+    With ``options.prefer_h264`` every downloaded file is then checked and, if needed, converted
+    (:func:`mat.core.h264.make_shareable`, status ``download.status.converting_h264``).
+    """
 
     PROGRESS_INTERVAL = 0.1  # seconds between progress emits
+    H264_DOWNLOAD_SHARE = 0.75  # prefer_h264: the download fills this part of the bar, converting the rest
 
     def __init__(self, job_id: str, options: DownloadOptions, parent: QObject | None = None) -> None:
         super().__init__(job_id, options, parent)
@@ -1295,13 +1398,34 @@ class DownloadJob(JobBase):
         self.items_total = 0  # playlist size seen in "Downloading item N of M" (0 = unknown)
         self._item_no: int | None = None
         self._failed_items: set[object] = set()
+        self._written: set[str] = set()  # files yt-dlp said it was writing in this job (_path_key)
+        # prefer_h264 + embed_thumbnail: pictures written by this job, embedded by us, then deleted
+        self._thumbs: list[Path] = []
+        self._item_thumb: Path | None = None  # of the item in progress
+        self._covers: dict[str, Path] = {}  # _path_key(video) -> picture
+        # prefer_h264 + subtitles: "vi.vtt" = what follows "<video stem>." in the file name
+        self._item_subs: list[str] = []
+        self._subs: dict[str, list[Path]] = {}  # _path_key(video) -> subtitle files, embedded but never deleted
+        #: True when the download itself succeeded and only the H.264 conversion failed, whatever
+        #: ``error_key`` says (disk full...). The files are in ``output_paths``.
+        self.conversion_failed = False
+        self._download_share = self.H264_DOWNLOAD_SHARE if options.wants_h264 else 1.0
 
     def _execute(self) -> None:
+        try:
+            self._download()
+        finally:
+            for thumb in self._thumbs:
+                _remove_with_retry(thumb)
+
+    def _download(self) -> None:
         opts = self.options
         url = opts.url.strip()
         if not is_valid_url(url):
             raise DownloadError(errors.INVALID_URL, url, url=url)
         ytdlp, ffdir, deno = _engine_paths()
+        if opts.wants_h264 and engines.find("ffprobe") is None:  # say so now, not after the download
+            raise DownloadError(errors.ENGINE_MISSING, "engine not found: ffprobe", name="ffprobe")
         out_dir = Path(opts.output_dir)
         try:
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -1310,7 +1434,7 @@ class DownloadJob(JobBase):
 
         cookies = private_cookies_copy(opts.cookies_file)
         try:
-            run_opts = replace(opts, cookies_file=str(cookies)) if cookies else opts
+            run_opts = replace(opts, output_dir=out_dir.absolute(), cookies_file=str(cookies or ""))
             args = build_ytdlp_args(run_opts, ytdlp=ytdlp, ffmpeg_dir=ffdir, deno=deno, plugin_dir=ytdlp_plugin_dir())
             rc = self._run_ytdlp(args)
         finally:
@@ -1319,8 +1443,17 @@ class DownloadJob(JobBase):
         if self._cancel.is_set():
             self._finish_cancelled()
             return
+        raw = self.tail_text()  # yt-dlp's own output: converting adds ffmpeg lines to the log
+        h264_error = self._convert_to_h264() if opts.wants_h264 else None
+        if self._cancel.is_set():
+            self._finish_cancelled()
+            return
         if self.output_paths and (rc == 0 or opts.playlist):
             self.output_path = Path(self.output_paths[-1])
+            if h264_error is not None:
+                self.conversion_failed = True
+                self._finish_failed(h264_error.key, h264_error.raw_log, **h264_error.params)
+                return
             self.progress.emit(100.0, "", "")
             self._set_final_status()
             self._finish_done(self.output_paths[-1])
@@ -1330,12 +1463,50 @@ class DownloadJob(JobBase):
             self._set_final_status()
             self._finish_done(str(out_dir))
             return
-        raw = self.tail_text()
         # "sign in required" names the platform of the link (error.login_required_platform)
         key, params = errors.classify_ytdlp_failure(raw, url)
         if key == errors.ENGINE_MISSING:
             params = {"name": "ffmpeg"}
         self._finish_failed(key, raw, **params)
+
+    def _convert_to_h264(self) -> MatError | None:
+        """Make every file of this job MP4 / H.264 / AAC-LC and update ``output_paths``.
+
+        One file that cannot be converted does not stop the others. Returns the first error (its
+        ``name`` gets " (+N)" when N more files failed) or ``None``; raises ``error.cancelled``.
+        """
+        from mat.core import h264  # imports converter, which imports this module
+
+        files = {_path_key(p): p for p in self.output_paths}  # a playlist can list a video twice
+        results: dict[str, str] = {}
+        failures: list[MatError] = []
+        start, width = self._download_share * 100.0, (1.0 - self._download_share) * 100.0 / max(1, len(files))
+        for i, (key, path) in enumerate(files.items()):
+
+            def on_progress(pct: float, speed: str, eta: str, base: float = start + width * i) -> None:
+                self._set_status(STATUS_CONVERTING_H264)
+                # the ETA is for this file only: hide it when others follow
+                self.progress.emit(base + width * pct / 100.0, speed, eta if len(files) == 1 else "")
+
+            try:
+                done = h264.make_shareable(
+                    self, Path(path), created_by_job=key in self._written, on_progress=on_progress,
+                    cover=self._covers.get(key), subtitles=self._subs.get(key, ()),
+                    reuse_earlier=self.options.names_have_id,
+                )
+                results[key] = path if done == Path(path) else str(done)
+            except MatError as exc:
+                if self._cancel.is_set():
+                    raise
+                log.warning("h264: %s kept as downloaded: %s", path, exc.key)
+                failures.append(exc)
+        self.output_paths = [results.get(_path_key(p), p) for p in self.output_paths]
+        if not failures:
+            return None
+        first = failures[0]
+        if len(failures) > 1 and first.key == errors.H264_FAILED:  # elsewhere "name" is not a file
+            first.params["name"] = f"{first.params['name']} (+{len(failures) - 1})"
+        return first
 
     def _set_final_status(self) -> None:
         """``download.status.partial`` when playlist items failed, else ``download.status.done``.
@@ -1359,7 +1530,7 @@ class DownloadJob(JobBase):
         self._set_status("download.status.preparing")
         self._started_at = time.time()
         tracker = _ProgressTracker()
-        proc = self._start_process(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc = self._start_process(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, ca_bundle=True)
         last_emit = 0.0
         try:
             assert proc.proc.stdout is not None
@@ -1380,7 +1551,7 @@ class DownloadJob(JobBase):
                     now = time.monotonic()
                     if p.status == "finished" or now - last_emit >= self.PROGRESS_INTERVAL:
                         last_emit = now
-                        self.progress.emit(overall, format_speed(p.speed), format_eta(p.eta))
+                        self.progress.emit(overall * self._download_share, format_speed(p.speed), format_eta(p.eta))
                     continue
                 self._emit_log(line)
                 self._handle_line(line, tracker)
@@ -1394,6 +1565,13 @@ class DownloadJob(JobBase):
             path = line[len(FILE_MARKER):].strip()
             if path and path != "NA":
                 self.output_paths.append(path)
+                if self._item_thumb is not None:
+                    self._covers[_path_key(path)] = self._item_thumb
+                if self._item_subs:
+                    stem = os.path.splitext(path)[0]
+                    self._subs[_path_key(path)] = [Path(f"{stem}.{s}") for s in dict.fromkeys(self._item_subs)]
+            self._item_thumb = None
+            self._item_subs = []
             self._seen_paths = []  # this item is complete: its files are never cleaned up
             return
         if line.startswith(INFO_MARKER):
@@ -1406,11 +1584,23 @@ class DownloadJob(JobBase):
         m = _RE_ITEM.match(line)
         if m:
             self._item_no, self.items_total = int(m.group(1)), int(m.group(2))
+            self._item_thumb = None
+            self._item_subs = []
         self._note_item_error(line)
+        present = _RE_SUBS_PRESENT.match(line)
+        if present:
+            self._item_subs.append(present.group(1))
         for rx in (_RE_DEST, _RE_MERGE, _RE_THUMB, _RE_SUBS):  # not _RE_ALREADY: pre-existing file
             m = rx.match(line)
             if m:
-                self._seen_paths.append(m.group(1).strip().strip('"'))
+                announced = m.group(1).strip().strip('"')
+                self._seen_paths.append(announced)
+                self._written.add(_path_key(Path(self.options.output_dir) / announced))
+                if rx is _RE_THUMB and self.options.wants_h264:
+                    self._item_thumb = Path(self.options.output_dir) / announced
+                    self._thumbs.append(self._item_thumb)
+                elif rx is _RE_SUBS:
+                    self._item_subs.append(".".join(announced.rsplit(".", 2)[1:]))  # "<stem>.<lang>.<ext>"
                 break
         status = status_for_line(line)
         if status and status != "download.status.downloading":
@@ -1478,7 +1668,15 @@ def junk_kind(name: str, target: str) -> str | None:
 
 
 class DownloadQueue(JobQueueBase):
-    """Download queue (``max_parallel`` from ``settings.max_parallel_downloads``)."""
+    """Download queue (``max_parallel`` from ``settings.max_parallel_downloads``).
+
+    Downloads of the same link into the same folder (a double click) run one after the other: two
+    yt-dlp processes would write the same ``.part`` file and both could fail.
+    """
+
+    def _exclusive_key(self, options: DownloadOptions) -> tuple[str, str]:
+        # only what cannot be a different video: no guessing about query parameters or short links
+        return options.url.strip().partition("#")[0], _path_key(options.output_dir)
 
     def _create_job(self, job_id: str, options: DownloadOptions, **kw: Any) -> DownloadJob:
         return DownloadJob(job_id, options)
@@ -1512,6 +1710,7 @@ __all__ = [
     "file_base",
     "format_eta",
     "format_selector",
+    "h264_template",
     "format_speed",
     "kill_process_tree",
     "parse_media_info",

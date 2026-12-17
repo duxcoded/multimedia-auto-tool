@@ -121,7 +121,7 @@ def test_invalid_rate_limit_ignored() -> None:
 
 def test_probe_args() -> None:
     a = dl.build_probe_args("https://x.y/z", False, ytdlp=EXE, deno=DENO)
-    assert a[:2] == [str(EXE), "-J"] and "--no-playlist" in a and "--flat-playlist" not in a
+    assert a[:4] == [str(EXE), "--compat-options", "no-certifi", "-J"] and "--no-playlist" in a and "--flat-playlist" not in a
     assert value_after(a, "--js-runtimes") == f"deno:{DENO}"
     b = dl.build_probe_args("https://x.y/z", True, ytdlp=EXE, deno=DENO, cookies_file="c.txt")
     assert "--flat-playlist" in b and value_after(b, "--cookies") == "c.txt"
@@ -414,6 +414,137 @@ def test_queue_cancel_running_and_pending(qapp) -> None:
     assert not q.is_busy()
 
 
+class FakeDownloadJob(dl.DownloadJob):
+    """A real job on a real thread; ``behaviour`` ("ok" | "fail" | "slow") comes from the rate_limit field."""
+
+    active: list[str] = []
+    overlaps: list[str] = []
+
+    def _execute(self) -> None:
+        key = f"{self.options.url.strip().partition('#')[0]}|{self.options.output_dir}"
+        self.overlaps += [key] if key in self.active else []
+        self.active.append(key)
+        try:
+            end = time.monotonic() + (30.0 if self.options.rate_limit == "slow" else 0.15)
+            while time.monotonic() < end and not self._cancel.is_set():
+                time.sleep(0.01)
+            if self._cancel.is_set():
+                self._finish_cancelled()
+            elif self.options.rate_limit == "fail":
+                self._finish_failed(errors.NETWORK, "boom")
+            else:
+                self._finish_done("C:/out/file.mp4")
+            time.sleep(0.1)  # cleaning up after the terminal signal
+        finally:
+            self.active.remove(key)
+
+
+class SameLinkQueue(dl.DownloadQueue):
+    def __init__(self, max_parallel: int = 3) -> None:
+        super().__init__(max_parallel)
+        FakeDownloadJob.active, FakeDownloadJob.overlaps = [], []
+        self.states: dict[str, str] = {}
+        self.started: list[str] = []
+        self.job_finished.connect(lambda j, s: self.states.__setitem__(j, s))
+        self.job_started.connect(self.started.append)
+
+    def _create_job(self, job_id: str, options: dl.DownloadOptions, **kw) -> FakeDownloadJob:
+        return FakeDownloadJob(job_id, options)
+
+    def put(self, url: str = "https://a.b/v?id=1", folder: str = "C:/o", behaviour: str = "ok", **kw) -> str:
+        return self.add(dl.DownloadOptions(url=url, output_dir=Path(folder), rate_limit=behaviour, **kw))
+
+
+@pytest.mark.parametrize("prefer_h264", [False, True])
+def test_same_link_twice_runs_one_after_the_other(qapp, prefer_h264: bool) -> None:
+    q = SameLinkQueue()
+    a = q.put(prefer_h264=prefer_h264)
+    b = q.put(" https://a.b/v?id=1#t=5 ", "C:/x/../O/", prefer_h264=prefer_h264)
+    other = q.put("https://a.b/v?id=2")
+    assert q.started == [a, other] and q.job(b).state == "queued"  # type: ignore[union-attr]
+    spin(qapp, lambda: len(q.states) == 3 and not q._threads)
+    assert q.states == {a: "done", b: "done", other: "done"} and not FakeDownloadJob.overlaps
+    assert not q.is_busy()
+
+
+def test_waiting_download_does_not_use_a_slot(qapp) -> None:
+    q = SameLinkQueue(max_parallel=2)
+    a, b = q.put(behaviour="slow"), q.put()
+    others = [q.put(f"https://a.b/v?id={n}") for n in (2, 3)]
+    spin(qapp, lambda: all(o in q.states for o in others))  # both pass the waiting job
+    assert q.job(b).state == "queued" and a not in q.states  # type: ignore[union-attr]
+    q.cancel(a)
+    spin(qapp, lambda: b in q.states and not q._threads)
+    assert (q.states[a], q.states[b]) == ("cancelled", "done") and not FakeDownloadJob.overlaps
+
+
+def test_cancel_a_waiting_download(qapp) -> None:
+    q = SameLinkQueue()
+    a, b, c = q.put(), q.put(), q.put()
+    q.cancel(b)
+    assert q.states == {b: "cancelled"}
+    spin(qapp, lambda: len(q.states) == 3 and not q._threads)
+    assert q.states == {a: "done", b: "cancelled", c: "done"} and q.started == [a, c]
+
+
+def test_waiting_download_starts_after_a_failure(qapp) -> None:
+    q = SameLinkQueue()
+    a, b = q.put(behaviour="fail"), q.put()
+    spin(qapp, lambda: len(q.states) == 2 and not q._threads)
+    assert q.states == {a: "failed", b: "done"} and not FakeDownloadJob.overlaps
+
+
+def test_different_folders_or_links_run_in_parallel(qapp) -> None:
+    q = SameLinkQueue(max_parallel=4)
+    ids = [q.put(), q.put(folder="C:/other"), q.put("https://a.b/v?id=1&x=2"), q.put("https://A.b/V?id=1")]
+    assert q.started == ids
+    spin(qapp, lambda: len(q.states) == 4 and not q._threads)
+
+
+@pytest.mark.parametrize("bad", ["https://[abc/x#t", "https://[abc/x", "https://a.b/\0"])
+@pytest.mark.parametrize("running", [False, True])
+def test_a_bad_link_does_not_stop_the_queue(qapp, bad: str, running: bool) -> None:
+    q = SameLinkQueue(max_parallel=1)
+    ids = [q.put("https://a.b/first")] if running else []
+    ids += [q.put(bad, behaviour="fail"), q.put(), q.put()]
+    spin(qapp, lambda: len(q.states) == len(ids) and not q._threads)
+    assert [q.states[i] for i in ids] == ["done"] * running + ["failed", "done", "done"] and not q.is_busy()
+
+
+def test_a_failing_key_does_not_stop_the_queue(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(self, options):
+        raise ValueError("no key")
+
+    monkeypatch.setattr(dl.DownloadQueue, "_exclusive_key", broken)
+    q = SameLinkQueue(max_parallel=1)
+    ids = [q.put(f"https://a.b/{n}") for n in range(3)]
+    spin(qapp, lambda: len(q.states) == 3 and not q._threads)
+    assert [q.states[i] for i in ids] == ["done"] * 3
+
+
+def test_retry_waits_for_the_removed_job_to_clean_up(qapp) -> None:
+    q = SameLinkQueue()
+    a = q.put(behaviour="fail")
+    spin(qapp, lambda: a in q.states)
+    b = q.retry(a)
+    q.remove(a)
+    c = q.put()
+    assert q._threads and q.started == [a]  # its thread is still busy for a moment
+    spin(qapp, lambda: len(q.states) == 3 and not q._threads)
+    assert q.started == [a, b, c] and not FakeDownloadJob.overlaps and not q._held
+
+
+def test_shutdown_while_a_download_waits(qapp) -> None:
+    q = SameLinkQueue()
+    a, b = q.put(behaviour="slow"), q.put()
+    spin(qapp, lambda: FakeDownloadJob.active != [])
+    start = time.monotonic()
+    q.shutdown(5000)
+    assert time.monotonic() - start < 3 and not dl._ORPHANS
+    spin(qapp, lambda: not q._threads)
+    assert q.states == {a: "cancelled", b: "cancelled"} and q.started == [a]
+
+
 # ---- cancel cleanup ----------------------------------------------------------------------------
 
 
@@ -664,7 +795,7 @@ def test_r1_probe_uses_cookies_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     user.write_text("orig", "utf-8")
     seen = {}
 
-    def fake_engine(args, timeout):
+    def fake_engine(args, timeout, **kw):
         c = Path(args[args.index("--cookies") + 1])
         seen["path"] = c
         c.write_text("changed", "utf-8")
@@ -923,8 +1054,15 @@ def test_cleanup_stale_tmp_keeps_recent_folders() -> None:
         (d / "_MEI1").mkdir(parents=True)
     past = time.time() - 13 * 3600
     os.utime(old, (past, past))
-    assert dl.cleanup_stale_tmp() == 1
+    covers = [dl.paths.temp_dir() / f"{dl.COVER_TMP_PREFIX}{n}" for n in ("old", "new")]  # core.h264
+    other = dl.paths.temp_dir() / "other.bin"
+    for f in (*covers, other):
+        f.write_bytes(b"x")
+    for f in (covers[0], other):
+        os.utime(f, (past, past))
+    assert dl.cleanup_stale_tmp() == 2
     assert not old.exists() and new.exists()
+    assert [f.exists() for f in (*covers, other)] == [False, True, True]
 
 
 # =============================================================================
@@ -961,7 +1099,7 @@ def test_ytdlp_plugin_dir_from_resources(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 def _fake_engine(seen: dict, rc: int, out: bytes = b"", err: bytes = b""):
-    def run(args, timeout):
+    def run(args, timeout, **kw):
         seen["args"] = args
         return subprocess.CompletedProcess(args, rc, out, err)
     return run
