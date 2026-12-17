@@ -5,6 +5,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-18
+
+> Thêm tuỳ chọn "Dễ chia sẻ (H.264)" ở trang Tải xuống (mặc định tắt): video tải về luôn là MP4 H.264 + AAC, dành cho các ứng dụng không nhận VP9, AV1 hoặc HEVC, ví dụ WhatsApp. Tải được khi phần mềm diệt virus hoặc mạng công ty quét kết nối HTTPS.
+
+### Added
+
+- "Easy to share (H.264)" checkbox on the Download page, for video downloads, off by default. Some sites serve VP9, AV1 or HEVC in an `.mp4` file, which some apps, such as WhatsApp, refuse. With the option on, the result is always an MP4 with H.264 video and AAC audio: the app prefers an H.264 version from the site and converts after the download when there is none. Files that already fit are not re-encoded.
+  - The resolution can be lower than "Best available", and converting takes extra time because it runs on the CPU.
+  - File names get " (H.264)" before the extension, so they do not clash with an earlier download of the same video.
+  - If the conversion fails, the downloaded file is kept and the app says so.
+
+### Fixed
+
+- Analyzing and downloading no longer fail with a certificate error when antivirus software (e.g. Avast) or a company network inspects HTTPS connections. The download engine now also trusts the root certificates that Windows trusts; certificates are still verified.
+- A remaining certificate error now names the usual cause instead of a general network error.
+- A very long file name or link no longer stretches the "Show details" window beyond the screen.
+
 ## [1.0.2] - 2026-12-14
 
 > Tải video từ Threads; trang Tải xuống cho biết liên kết thuộc nền tảng nào, trang Giới thiệu liệt kê các nền tảng hỗ trợ; chọn chất lượng cụ thể không còn lỗi với video Facebook và clip Twitch; thông báo lỗi rõ hơn (nêu tên nền tảng cần đăng nhập, bài không có video, HTTP 403, DRM, nội dung trả phí).
