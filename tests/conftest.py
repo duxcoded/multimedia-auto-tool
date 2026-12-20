@@ -18,6 +18,8 @@ def _isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MAT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("MAT_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.delenv("MAT_BIN_DIR", raising=False)
+    # Path.home(): the download page creates the default folder in Videos
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
 
 
 @pytest.fixture
