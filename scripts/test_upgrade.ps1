@@ -195,7 +195,9 @@ $LinkMaker = New-Object -ComObject WScript.Shell
 function Get-Target([string]$LinkFile) {
     $item = $Shell.Namespace((Split-Path -Parent $LinkFile)).ParseName((Split-Path -Leaf $LinkFile))
     if (-not $item -or -not $item.IsLink) { return "" }
-    return $item.GetLink.Path
+    $link = $item.GetLink  # nothing for some shortcuts of Windows that open no file
+    if ($null -eq $link) { return "" }
+    return "$($link.Path)"
 }
 
 function New-UserShortcut([string]$Folder, [string]$File = "$Name.lnk") {
