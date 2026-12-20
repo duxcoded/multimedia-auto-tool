@@ -1,14 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3b8cff"/>
-      <stop offset="1" stop-color="#1f5fd1"/>
-    </linearGradient>
-  </defs>
-  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#bg)"/>
-  <!-- play triangle -->
-  <path d="M96 64 L176 112 L96 160 Z" fill="#ffffff"/>
-  <!-- download arrow -->
-  <path d="M128 148 V208" stroke="#ffffff" stroke-width="20" stroke-linecap="round"/>
-  <path d="M100 182 L128 210 L156 182" fill="none" stroke="#ffffff" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<!-- tile: lighter edge, then navy -->
+<rect width="512" height="512" rx="112" fill="#4f7ed6"/>
+<rect x="9" y="9" width="494" height="494" rx="103" fill="#183472"/>
+<g fill="none" stroke="#fff" stroke-width="40" stroke-linecap="round" stroke-linejoin="round">
+  <!-- bowl of d -->
+  <circle cx="162" cy="244" r="62"/>
+  <!-- bar that joins d and u, then u -->
+  <path d="M162 306H356A50 50 0 0 0 406 256V196M304 196V300"/>
+</g>
+<!-- stem of d: a download arrow with a navy edge -->
+<path fill="none" stroke="#183472" stroke-width="12" stroke-linejoin="round" d="M204 102A20 20 0 0 1 244 102V236H268L224 288L180 236H204Z"/>
+<path fill="#78adff" d="M204 102A20 20 0 0 1 244 102V236H268L224 288L180 236H204Z"/>
+<!-- circled 6 -->
+<g fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round">
+  <circle cx="374" cy="370" r="34"/>
+  <circle cx="374" cy="377" r="11"/>
+  <path d="M381 350Q363 356 363 377"/>
+</g>
 </svg>

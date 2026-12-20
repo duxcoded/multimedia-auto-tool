@@ -22,6 +22,14 @@ neutral path.
 ``--v103`` (same rules, Light/Dark x EN/VI) saves the 1.0.3 shots of "Easy to share (H.264)": ``v103-option-off-*``,
 ``v103-option-on-*`` (Format locked to MP4), ``v103-queue-converting-*`` (converting, failed with a long file name,
 done), plus ``v103-min-option-on-*`` and ``v103-audio-mode-*`` at 1000x680 (Light).
+
+``--v104`` (same rules, Light/Dark x EN/VI) saves the new name and logo: ``v104-main-*`` and ``v104-about-*``.
+Set ``QT_SCALE_FACTOR`` to see another display scaling, and ``--tag`` to keep the files apart.
+
+``--hidden`` renders with the native fonts without showing the window on the screen.
+
+README pictures (``docs/screenshots``): run with ``--size 1120x680 --hidden``, then copy ``t3-download-<theme>-<lang>.png`` and
+``t3-convert-hires-<theme>-<lang>.png`` there without the ``t3-`` prefix.
 """
 
 from __future__ import annotations
@@ -52,8 +60,7 @@ from mat.ui.backend import Backend, set_backend  # noqa: E402
 
 COMBOS = (("light", "en"), ("dark", "vi"))
 PAGES = ("download", "convert", "settings", "about")
-DISPLAY_OUTPUT_DIR = r"C:\Users\dunx\Videos\Multimedia Auto Tool"
-NEUTRAL_OUTPUT_DIR = r"D:\Videos\Multimedia Auto Tool"  # --v102 / --v103: no user name in the shots
+NEUTRAL_OUTPUT_DIR = r"D:\Videos\Multimedia Auto Tool"  # no user name in the shots
 V102_COMBOS = (("light", "en"), ("light", "vi"), ("dark", "en"), ("dark", "vi"))
 THREADS_POST = "https://www.threads.com/@creators/post/DWO52_igL3r"
 
@@ -293,6 +300,17 @@ def shoot_v103(win, fake, out: Path, thumb_url: str) -> None:  # noqa: ANN001
         dp.mode.button("video").click()
 
 
+def shoot_v104(win, out: Path, suffix: str) -> None:  # noqa: ANN001
+    """1.0.4: the new name and logo in the sidebar and on the About page."""
+    for theme_name, lang in V102_COMBOS:
+        apply(theme_name, lang)
+        for index, page in ((0, "main"), (3, "about")):
+            win.show_page(index)
+            pump(400)
+            clear_toasts(win)
+            grab(win, out, f"v104-{page}-{theme_name}-{lang}{suffix}.png")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "project-docs" / "qa"))
@@ -300,12 +318,15 @@ def main() -> int:
     ap.add_argument("--fake-core", action="store_true", help="fakes only (no ffmpeg needed)")
     ap.add_argument("--v102", action="store_true", help="only the 1.0.2 platform shots (implies --fake-core)")
     ap.add_argument("--v103", action="store_true", help="only the 1.0.3 H.264 option shots (implies --fake-core)")
+    ap.add_argument("--v104", action="store_true", help="only the 1.0.4 name and logo shots (implies --fake-core)")
+    ap.add_argument("--tag", default="", help="suffix of the --v104 file names, e.g. 125")
+    ap.add_argument("--hidden", action="store_true", help="do not show the window on the screen")
     args = ap.parse_args()
-    if args.v102 or args.v103:
+    if args.v102 or args.v103 or args.v104:
         args.fake_core = True
         if args.out == ap.get_default("out"):
             args.out = str(ROOT / "project-docs" / "qa-screens")
-    display_dir = NEUTRAL_OUTPUT_DIR if args.v102 or args.v103 else DISPLAY_OUTPUT_DIR
+    display_dir = NEUTRAL_OUTPUT_DIR
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     size = tuple(int(v) for v in args.size.lower().split("x")) if args.size else None
@@ -343,6 +364,8 @@ def main() -> int:
     from mat.ui.main_window import MainWindow
 
     win = MainWindow()
+    if args.hidden:
+        win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     if size:
         win.resize(*size)
     win.show()
@@ -350,6 +373,11 @@ def main() -> int:
     pump(600)
     if args.v102:
         shoot_v102(win, fake, out, thumb_url)
+        win.close()
+        app.quit()
+        return 0
+    if args.v104:
+        shoot_v104(win, out, f"-{args.tag}" if args.tag else "")
         win.close()
         app.quit()
         return 0

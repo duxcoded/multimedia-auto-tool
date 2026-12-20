@@ -1,9 +1,19 @@
 # Changelog
 
-All notable changes to Multimedia Auto Tool are documented here.
+All notable changes to Download (formerly Multimedia Auto Tool) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
 ## [Unreleased]
+
+## [1.0.4] - 2026-12-20
+
+> Ứng dụng có tên mới là "Download" (tên cũ: Multimedia Auto Tool) và logo mới. Cài đặt, tệp đã tải và cách cập nhật giữ nguyên.
+
+### Changed
+
+- The app is now called "Download" (formerly Multimedia Auto Tool): window, About page, installer, Start menu and desktop shortcuts. The update replaces the old shortcuts. Settings, downloaded files, the program folder and the names of the release files stay the same.
+- New logo, with a simpler drawing for small icon sizes.
+- The Download page is called "Downloads" in English, so it is not confused with the app name.
 
 ## [1.0.3] - 2026-12-18
 

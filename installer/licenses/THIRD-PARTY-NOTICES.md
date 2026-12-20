@@ -1,6 +1,6 @@
-# Multimedia Auto Tool {{app}} - Third-party notices
+# Download {{app}} - Third-party notices
 
-Multimedia Auto Tool is © 2026 dunx and released under the MIT License (`LICENSE`).
+Download (formerly Multimedia Auto Tool) is © 2026 dunx and released under the MIT License (`LICENSE`).
 It ships with, or downloads on request, the third-party components listed below. Each component
 stays under its own license; the full license texts are in this `licenses` folder.
 
@@ -21,14 +21,14 @@ stays under its own license; the full license texts are in this `licenses` folde
 
 Qt / PySide6 are linked dynamically: the Qt DLLs and PySide6 modules are separate files in
 `_internal\PySide6\` and `_internal\shiboken6\`, which you may replace with your own build of the same
-version (LGPL-3.0 section 4). Multimedia Auto Tool itself is open source:
+version (LGPL-3.0 section 4). The app itself is open source:
 https://github.com/duxcoded/multimedia-auto-tool
 
 ## 2. Engines (separate programs, run as external processes)
 
 The engines live in `%LOCALAPPDATA%\MultimediaAutoTool\bin\` (installed copy) or in the `engines\`
 folder next to the program (portable zip). They are independent programs started as subprocesses;
-they are not linked into Multimedia Auto Tool. The in-app updater may replace them with newer builds
+they are not linked into the app. The in-app updater may replace them with newer builds
 from the same projects, under the same licenses.
 
 | Component | Files | License | License file | Source code / binaries |

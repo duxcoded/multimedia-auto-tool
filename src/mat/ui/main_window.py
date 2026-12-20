@@ -20,7 +20,7 @@ from base64 import b64decode, b64encode
 from typing import Any
 
 from PySide6.QtCore import QByteArray, QModelIndex, QPointF, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QColor, QGuiApplication, QPainter, QPixmap
+from PySide6.QtGui import QCloseEvent, QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mat.core import i18n, paths, settings, theme
+from mat.core import i18n, settings, theme
 from mat.core.i18n import tr
 from mat.core.version import app_version
 from mat.ui.about_page import AboutPage
@@ -44,6 +44,7 @@ from mat.ui.backend import backend
 from mat.ui.bus import bus
 from mat.ui.convert_page import ConvertPage
 from mat.ui.download_page import DownloadPage
+from mat.ui.logo import LogoLabel
 from mat.ui.settings_page import SettingsPage
 from mat.ui.workers import Task
 
@@ -134,8 +135,7 @@ class MainWindow(QMainWindow):
         brand_layout = QHBoxLayout(brand)
         brand_layout.setContentsMargins(16, 18, 12, 14)
         brand_layout.setSpacing(10)
-        self.app_logo = QLabel(brand)
-        self.app_logo.setFixedSize(32, 32)
+        self.app_logo = LogoLabel(32, brand)
         brand_layout.addWidget(self.app_logo, 0, Qt.AlignmentFlag.AlignVCenter)
         self.app_title = QLabel(brand)
         self.app_title.setObjectName("appTitle")
@@ -218,13 +218,6 @@ class MainWindow(QMainWindow):
         color = theme.manager().color("sidebar_fg", "#808080")
         for row, (_key, icon, _cls) in enumerate(NAV_ITEMS):
             self.nav.item(row).setIcon(theme.tinted_icon(icon, color, NAV_ICON_SIZE * 2))
-        pix = QPixmap(str(paths.resource("icons/app.svg")))
-        if not pix.isNull():
-            dpr = self.devicePixelRatioF() or 1.0
-            pix = pix.scaled(int(32 * dpr), int(32 * dpr), Qt.AspectRatioMode.KeepAspectRatio,
-                             Qt.TransformationMode.SmoothTransformation)
-            pix.setDevicePixelRatio(dpr)
-            self.app_logo.setPixmap(pix)
         self.nav.viewport().update()
 
     # ---- update badge ------------------------------------------------------------

@@ -22,11 +22,13 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       PYTHONUTF8: "1"
       QT_QPA_PLATFORM: offscreen
       GITHUB_TOKEN: ${{ github.token }}  # lifts the GitHub API rate limit for fetch_engines.py
+      UPDATE_FROM: "1.0.3"  # last version named "Multimedia Auto Tool"; the update test starts from it
+      UPDATE_FROM_SHA256: a0aa217a2ad0daf83d674f7da06fc9350286d9fb7ad9f4cadea714f1877ba9ee
     defaults:
       run:
         shell: pwsh
@@ -111,6 +113,33 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # The published Setup of an earlier version is updated to the new one, as the in-app updater does it.
+      # The runner is thrown away afterwards, so the test may install and uninstall here.
+      - name: Download the published Setup to update from
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$env:UPDATE_FROM" --repo "${{ github.repository }}" --pattern "Multimedia-Auto-Tool-Setup-$env:UPDATE_FROM.exe" --dir "$env:RUNNER_TEMP\published"
+          if ($LASTEXITCODE -ne 0) { throw "cannot download Setup $env:UPDATE_FROM" }
+
+      - name: Update test (no release if it fails)
+        shell: powershell  # the script is written for Windows PowerShell 5.1
+        run: |
+          & .\scripts\test_upgrade.ps1 `
+            -OldSetup "$env:RUNNER_TEMP\published\Multimedia-Auto-Tool-Setup-$env:UPDATE_FROM.exe" `
+            -OldSha256 $env:UPDATE_FROM_SHA256 `
+            -NewSetup "dist\Multimedia-Auto-Tool-Setup-$env:VERSION.exe" `
+            -OutDir "$env:RUNNER_TEMP\update-test"
+          if ($LASTEXITCODE -ne 0) { throw "the update test failed, see its list above and the artifact update-test" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-test-${{ env.VERSION }}
+          path: ${{ runner.temp }}/update-test
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -126,6 +155,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
             gh release edit $tag --notes-file "$env:RUNNER_TEMP\notes.md"
           } else {
-            gh release create $tag @files --verify-tag --title "Multimedia Auto Tool $env:VERSION" --notes-file "$env:RUNNER_TEMP\notes.md"
+            gh release create $tag @files --verify-tag --title "Download (Multimedia Auto Tool) $env:VERSION" --notes-file "$env:RUNNER_TEMP\notes.md"
           }
           if ($LASTEXITCODE -ne 0) { throw "gh release failed" }

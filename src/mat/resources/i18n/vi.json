@@ -18,7 +18,7 @@
   "about.third_party_text": "yt-dlp (Unlicense), FFmpeg (GPL v3), Deno (MIT), Qt / PySide6 (LGPL v3)",
   "about.title": "Giới thiệu",
   "about.version": "Phiên bản {version}",
-  "app.name": "Multimedia Auto Tool",
+  "app.name": "Download",
   "app.tagline": "Tải và chuyển đổi video & âm thanh",
   "common.add": "Thêm",
   "common.auto": "Tự động",

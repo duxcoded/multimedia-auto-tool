@@ -45,7 +45,7 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     """Create the QApplication with metadata, settings, i18n and theme applied (no window)."""
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_DontShowIconsInMenus, False)
     app = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
-    app.setApplicationName(paths.APP_NAME)
+    app.setApplicationName(paths.APP_ID)
     app.setApplicationDisplayName(paths.APP_NAME)
     app.setOrganizationName(paths.ORG_NAME)
     app.setApplicationVersion(app_version())
@@ -81,7 +81,7 @@ def app_icon() -> QIcon:
 def main(argv: list[str] | None = None) -> int:
     """Program entry point (``python -m mat`` / PyInstaller)."""
     setup_logging()
-    log.info("%s %s (%s) starting; frozen=%s", paths.APP_NAME, app_version(), release_date(), paths.is_frozen())
+    log.info("%s %s (%s) starting; frozen=%s", paths.APP_ID, app_version(), release_date(), paths.is_frozen())
     app = create_app(argv)
 
     from mat.ui.main_window import MainWindow  # imported late so core can be used headless

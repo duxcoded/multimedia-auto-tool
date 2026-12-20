@@ -37,7 +37,7 @@ def main() -> int:
 
     def step1() -> None:
         try:
-            assert win.windowTitle() == "Multimedia Auto Tool", win.windowTitle()
+            assert win.windowTitle() == "Download", win.windowTitle()
             assert win.nav.count() == 4, win.nav.count()
             win.show_page(2)
             i18n.translator().load("vi")

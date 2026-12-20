@@ -1,4 +1,4 @@
-﻿; Inno Setup 6 script - Multimedia Auto Tool (per-user, no admin).
+﻿; Inno Setup 6 script - Download, formerly Multimedia Auto Tool (per-user, no admin).
 ;
 ; Normally compiled by scripts/build.ps1:
 ;   ISCC.exe installer\setup.iss /DAppVersion=<ver> /DAppVersionNum=<x.y.z> /DSourceDir=<pyinstaller dist>\MultimediaAutoTool /DEnginesDir=<repo>\build\engines
@@ -17,8 +17,14 @@
 ; Silent update (from the in-app updater):  Setup.exe /SILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /RELAUNCH
 ;   /RELAUNCH is our own switch: start the app again after a silent install.
 ; Silent uninstall keeps user data unless /PURGE is given.
+;
+; Renamed to "Download" after 1.0.3: only the display name changed. An update from an older version removes the
+; old shortcuts and creates the new ones (see FreeShortcutName and CurStepChanged).
 
-#define AppName "Multimedia Auto Tool"
+; AppName is the display name. The names below it identify installed copies and user data: never change them.
+#define AppName "Download"
+#define OldAppName "Multimedia Auto Tool"
+#define AppFolder "Multimedia Auto Tool"
 #define AppExeName "MultimediaAutoTool.exe"
 #define AppPublisher "dunx"
 #define AppURL "https://github.com/duxcoded/multimedia-auto-tool"
@@ -72,7 +78,7 @@ VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} Setup
 VersionInfoCopyright=© 2026 {#AppPublisher}
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\{#AppName}
+DefaultDirName={localappdata}\Programs\{#AppFolder}
 DisableProgramGroupPage=yes
 UsePreviousAppDir=yes
 ArchitecturesAllowed=x64compatible
@@ -122,8 +128,10 @@ Source: "{#EnginesDir}\*.exe"; DestDir: "{localappdata}\{#AppDataFolder}\bin"; F
 Source: "{#EnginesDir}\versions.json"; DestDir: "{localappdata}\{#AppDataFolder}\bin"; Flags: onlyifdoesntexist uninsneveruninstall skipifsourcedoesntexist; Check: NoEnginesBeforeInstall
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+; uninsneveruninstall: the uninstaller would delete the file without looking where it points to.
+; CurUninstallStepChanged removes them instead, only if they are ours.
+Name: "{autoprograms}\{code:StartMenuIcon}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Flags: uninsneveruninstall; Check: WantStartMenuIcon
+Name: "{autodesktop}\{code:DesktopIcon}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Flags: uninsneveruninstall; Check: WantDesktopIcon
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
@@ -136,8 +144,173 @@ Type: filesandordirs; Name: "{app}\licenses"
 Type: dirifempty; Name: "{app}"
 
 [Code]
+const
+  CLSID_ShellLink = '{00021401-0000-0000-C000-000000000046}';
+  LinkPathSize = 1024;
+
+type
+  // Only the functions used here; the order of the first one matters.
+  IShellLinkW = interface(IUnknown)
+    '{000214F9-0000-0000-C000-000000000046}'
+    function GetPath(pszFile: String; cchMaxPath: Integer; pfd: Longint; fFlags: DWORD): HResult;
+  end;
+
+  IPersist = interface(IUnknown)
+    '{0000010C-0000-0000-C000-000000000046}'
+    function GetClassID(var classID: TGUID): HResult;
+  end;
+
+  IPersistFile = interface(IPersist)
+    '{0000010B-0000-0000-C000-000000000046}'
+    function IsDirty: HResult;
+    function Load(pszFileName: String; dwMode: Longint): HResult;
+  end;
+
 var
   EnginesPresent: Boolean;
+  HadDesktopIcon: Boolean;
+
+// Full path a .lnk file points to, '' if it cannot be read.
+function ShortcutTarget(const LinkFile: String): String;
+var
+  Obj: IUnknown;
+  Buffer: String;
+begin
+  Result := '';
+  if not FileExists(LinkFile) then
+    Exit;
+  try
+    Obj := CreateComObject(StringToGuid(CLSID_ShellLink));
+    OleCheck(IPersistFile(Obj).Load(LinkFile, 0));
+    Buffer := StringOfChar(#0, LinkPathSize);
+    OleCheck(IShellLinkW(Obj).GetPath(Buffer, LinkPathSize, 0, 0));
+    Result := Copy(Buffer, 1, Pos(#0, Buffer) - 1);
+  except
+    Log('Cannot read shortcut ' + LinkFile + ': ' + GetExceptionMessage);
+  end;
+end;
+
+function IsShortcutTo(const LinkFile, Target: String): Boolean;
+begin
+  Result := CompareText(ShortcutTarget(LinkFile), Target) = 0;
+end;
+
+// "Download" is a common name. A shortcut of the user with that name must survive, so ours gets the second name then.
+function IconName(Index: Integer): String;
+begin
+  case Index of
+    0: Result := '{#AppName}';
+    1: Result := '{#AppName} ({#AppPublisher})';
+  else
+    Result := '{#OldAppName}';
+  end;
+end;
+
+// Name for our icon in Folder, '' if both names belong to something else (then there is no icon).
+// Creating X.lnk makes Setup delete X.url and X.pif, so those count as taken too.
+function FreeShortcutName(const Folder, Target: String): String;
+var
+  I: Integer;
+  Base: String;
+begin
+  Result := '';
+  for I := 0 to 1 do
+  begin
+    Base := Folder + '\' + IconName(I);
+    if not FileExists(Base + '.url') and not FileExists(Base + '.pif') and
+       (not FileExists(Base + '.lnk') or IsShortcutTo(Base + '.lnk', Target)) then
+    begin
+      Result := IconName(I);
+      Exit;
+    end;
+  end;
+  Log('No free shortcut name in ' + Folder);
+end;
+
+function HasOurShortcut(const Folder, Target: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to 2 do
+    if IsShortcutTo(Folder + '\' + IconName(I) + '.lnk', Target) then
+      Result := True;
+end;
+
+// Deletes our shortcuts in Folder, under the new, the second and the old name, except Keep. Never others.
+procedure RemoveOurShortcuts(const Folder, Target, Keep: String; const Unpin: Boolean);
+var
+  I: Integer;
+  LinkFile: String;
+begin
+  for I := 0 to 2 do
+  begin
+    LinkFile := Folder + '\' + IconName(I) + '.lnk';
+    if (IconName(I) <> Keep) and IsShortcutTo(LinkFile, Target) then
+    begin
+      if Unpin then
+        UnpinShellLink(LinkFile);
+      if DeleteFile(LinkFile) then
+        Log('Removed shortcut ' + LinkFile)
+      else
+        Log('Cannot remove shortcut ' + LinkFile);
+    end;
+  end;
+end;
+
+// After an installation: one icon of ours in Folder is enough. Without a working new one the others stay.
+procedure KeepOneShortcut(const Folder, Target: String);
+var
+  Name: String;
+begin
+  Name := FreeShortcutName(Folder, Target);
+  if (Name <> '') and IsShortcutTo(Folder + '\' + Name + '.lnk', Target) then
+    RemoveOurShortcuts(Folder, Target, Name, False);
+end;
+
+function AppExe: String;
+begin
+  Result := ExpandConstant('{app}\{#AppExeName}');
+end;
+
+function StartMenuIcon(Param: String): String;
+begin
+  Result := FreeShortcutName(ExpandConstant('{autoprograms}'), AppExe);
+end;
+
+function DesktopIcon(Param: String): String;
+begin
+  Result := FreeShortcutName(ExpandConstant('{autodesktop}'), AppExe);
+end;
+
+function WantStartMenuIcon: Boolean;
+begin
+  Result := StartMenuIcon('') <> '';
+end;
+
+// A silent update keeps the desktop as it is: an icon only where there was one. Otherwise the task decides,
+// and an icon under the old name is always replaced.
+function WantDesktopIcon: Boolean;
+begin
+  Result := HadDesktopIcon;
+  if not Result and not (WizardSilent and (WizardForm.PrevAppDir <> '') and
+      (ExpandConstant('{param:TASKS|}{param:MERGETASKS|}') = '')) then
+    Result := WizardIsTaskSelected('desktopicon');
+  if Result then
+    Result := DesktopIcon('') <> '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    HadDesktopIcon := HasOurShortcut(ExpandConstant('{autodesktop}'), AppExe)
+  else if CurStep = ssPostInstall then
+  begin
+    // Only now: if the installation fails or is cancelled, the old shortcuts are still there.
+    KeepOneShortcut(ExpandConstant('{autoprograms}'), AppExe);
+    KeepOneShortcut(ExpandConstant('{autodesktop}'), AppExe);
+  end;
+end;
 
 function EngineBinDir: String;
 begin
@@ -184,6 +357,11 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if CurUninstallStep = usUninstall then
+  begin
+    RemoveOurShortcuts(ExpandConstant('{autoprograms}'), AppExe, '', True);
+    RemoveOurShortcuts(ExpandConstant('{autodesktop}'), AppExe, '', True);
+  end;
   if CurUninstallStep <> usPostUninstall then
     Exit;
   if UninstallSilent then

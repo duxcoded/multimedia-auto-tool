@@ -740,7 +740,7 @@ def test_vietnamese_has_no_stray_english_terms(resources: Path) -> None:
     vi = json.loads((resources / "i18n" / "vi.json").read_text(encoding="utf-8"))
     words = re.compile(r"\b(file|engine|log|link|playlist|preset|clipboard|thumbnail|codec|lossless|lossy|job|"
                        r"output|download|update)\b", re.IGNORECASE)
-    allowed = {"convert.preset.alac"}  # "Apple Lossless" is a product name
+    allowed = {"app.name", "convert.preset.alac"}  # product names: "Download", "Apple Lossless"
     stray = {k: v for k, v in vi.items() if k not in allowed and words.search(re.sub(r"\{\w+\}", "", v))}
     assert not stray, stray
 

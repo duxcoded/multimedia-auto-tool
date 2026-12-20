@@ -17,7 +17,6 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Slot
-from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -38,6 +37,7 @@ from mat.core.i18n import tr
 from mat.core.version import app_version, release_date
 from mat.ui.backend import backend
 from mat.ui.bus import bus
+from mat.ui.logo import LogoLabel
 from mat.ui.widgets.common import (
     Badge,
     Card,
@@ -170,8 +170,7 @@ class AboutPage(QWidget):
         card.setObjectName("heroCard")
         row = QHBoxLayout()
         row.setSpacing(22)
-        self.logo = QLabel(card)
-        self.logo.setFixedSize(96, 96)
+        self.logo = LogoLabel(96, card)
         row.addWidget(self.logo, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(4)
@@ -916,13 +915,6 @@ class AboutPage(QWidget):
         self._render_engines()
 
     def on_theme_changed(self, *_: object) -> None:
-        pix = QPixmap(str(paths.resource("icons/app.svg")))
-        dpr = self.devicePixelRatioF() or 1.0
-        if not pix.isNull():
-            size = int(96 * dpr)
-            pix = pix.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            pix.setDevicePixelRatio(dpr)
-            self.logo.setPixmap(pix)
         self.github_icon.setPixmap(themed_icon("icons/github.svg", "fg_muted", 16).pixmap(16, 16))
         set_icon(self.btn_check, "icons/update.svg", "fg", 16)
         set_icon(self.btn_check_engines, "icons/search.svg", "fg", 16)

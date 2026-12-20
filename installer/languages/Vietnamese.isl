@@ -1,4 +1,4 @@
-﻿; Vietnamese messages for Inno Setup 6 - Multimedia Auto Tool.
+﻿; Vietnamese messages for Inno Setup 6 - Download (formerly Multimedia Auto Tool).
 ; Partial translation layered on top of compiler:Default.isl (see installer/setup.iss [Languages]):
 ; any message not listed here falls back to English. UTF-8 with BOM.
 

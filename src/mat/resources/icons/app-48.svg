@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<!-- tile: lighter edge, then navy -->
+<rect width="512" height="512" rx="112" fill="#4f7ed6"/>
+<rect x="11" y="11" width="490" height="490" rx="101" fill="#183472"/>
+<!-- 48 x 48 grid, no circled 6 -->
+<g transform="scale(10.66667)">
+  <path fill="#fff" fill-rule="evenodd" d="M22 18H15A10 10 0 0 0 5 28A10 10 0 0 0 15 38H36A7 7 0 0 0 43 31V20.5A2.5 2.5 0 0 0 38 20.5V33H30V20.5A2.5 2.5 0 0 0 25 20.5V33H22ZM17 23H15A5 5 0 0 0 15 33H17Z"/>
+  <path fill="#78adff" d="M17 8.5A2.5 2.5 0 0 1 22 8.5V27H24.5L19.5 33.5L14.5 27H17Z"/>
+</g>
+</svg>

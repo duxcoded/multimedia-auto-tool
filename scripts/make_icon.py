@@ -1,59 +1,42 @@
-"""Render ``resources/icons/app.svg`` to ``app.ico`` (16..256 px).
+"""Render the logo drawings in ``resources/icons`` to ``app.ico`` (16..256 px) and ``app-256.png``.
 
-Uses QtSvg for rasterising. Writes the ICO with Pillow when it is installed, otherwise with a
-small pure-Python writer (PNG-compressed ICO entries, supported since Windows Vista).
+Every size is rendered from its own drawing (the table is in ``mat.ui.logo``), never scaled down from a
+larger picture. The ICO holds PNG-compressed entries (supported since Windows Vista) and is written
+here without Pillow, so the result is the same whether Pillow is installed or not.
 
     python scripts/make_icon.py
 """
 
 from __future__ import annotations
 
-import io
 import struct
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
 ICONS = ROOT / "src" / "mat" / "resources" / "icons"
 SIZES = (256, 128, 64, 48, 32, 24, 16)
 
 
-def render_pngs(svg: Path, sizes: tuple[int, ...]) -> dict[int, bytes]:
-    from PySide6.QtCore import QBuffer, QIODevice, Qt
-    from PySide6.QtGui import QGuiApplication, QImage, QPainter
-    from PySide6.QtSvg import QSvgRenderer
+def render_pngs(sizes: tuple[int, ...] = SIZES) -> dict[int, bytes]:
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QGuiApplication, QImage
+
+    from mat.ui.logo import render_logo
 
     app = QGuiApplication.instance() or QGuiApplication([sys.argv[0], "-platform", "offscreen"])
-    renderer = QSvgRenderer(str(svg))
-    if not renderer.isValid():
-        raise SystemExit(f"invalid SVG: {svg}")
     out: dict[int, bytes] = {}
     for size in sizes:
-        img = QImage(size, size, QImage.Format.Format_ARGB32)
-        img.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(img)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        renderer.render(painter)
-        painter.end()
         buf = QBuffer()
         buf.open(QIODevice.OpenModeFlag.WriteOnly)
-        img.save(buf, "PNG")
+        render_logo(size).convertToFormat(QImage.Format.Format_ARGB32).save(buf, "PNG")
         out[size] = bytes(buf.data())
     del app
     return out
 
 
-def write_ico_pillow(pngs: dict[int, bytes], target: Path) -> bool:
-    try:
-        from PIL import Image
-    except ImportError:
-        return False
-    largest = Image.open(io.BytesIO(pngs[max(pngs)]))
-    largest.save(target, format="ICO", sizes=[(s, s) for s in sorted(pngs)])
-    return True
-
-
-def write_ico_pure(pngs: dict[int, bytes], target: Path) -> None:
+def write_ico(pngs: dict[int, bytes], target: Path) -> None:
     """ICONDIR + ICONDIRENTRY[] + PNG blobs (no BMP conversion needed)."""
     entries = sorted(pngs.items(), key=lambda kv: -kv[0])
     header = struct.pack("<HHH", 0, 1, len(entries))
@@ -68,17 +51,12 @@ def write_ico_pure(pngs: dict[int, bytes], target: Path) -> None:
     target.write_bytes(header + bytes(dir_entries) + bytes(body))
 
 
-def main() -> int:
-    svg = ICONS / "app.svg"
-    target = ICONS / "app.ico"
-    pngs = render_pngs(svg, SIZES)
-    if write_ico_pillow(pngs, target):
-        how = "Pillow"
-    else:
-        write_ico_pure(pngs, target)
-        how = "pure-python"
-    print(f"wrote {target} ({target.stat().st_size} bytes, {len(pngs)} sizes, {how})")
-    (ICONS / "app-256.png").write_bytes(pngs[256])
+def main(out_dir: Path = ICONS) -> int:
+    target = out_dir / "app.ico"
+    pngs = render_pngs()
+    write_ico(pngs, target)
+    (out_dir / "app-256.png").write_bytes(pngs[256])
+    print(f"wrote {target} ({target.stat().st_size} bytes, {len(pngs)} sizes)")
     return 0
 
 

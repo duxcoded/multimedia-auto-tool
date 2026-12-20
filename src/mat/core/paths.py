@@ -24,8 +24,10 @@ from pathlib import Path
 
 log = logging.getLogger("mat.paths")
 
-APP_NAME = "Multimedia Auto Tool"
-APP_ID = "MultimediaAutoTool"  # folder-safe name
+APP_NAME = "Download"  # display name only (also app.name in i18n, installer/mat.spec and setup.iss)
+# Identifiers from before the app was renamed. Installed copies, user data and updates depend on them: never change.
+APP_ID = "MultimediaAutoTool"  # data and settings folders
+OUTPUT_FOLDER = "Multimedia Auto Tool"  # default download folder inside Videos
 ORG_NAME = "dunx"
 
 
@@ -86,7 +88,7 @@ def settings_file() -> Path:
 
 def default_output_dir() -> Path:
     """``%USERPROFILE%\\Videos\\Multimedia Auto Tool``."""
-    return Path.home() / "Videos" / APP_NAME
+    return Path.home() / "Videos" / OUTPUT_FOLDER
 
 
 def temp_dir() -> Path:

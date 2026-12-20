@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for Multimedia Auto Tool (onedir, windowed).
+"""PyInstaller spec for Download, formerly Multimedia Auto Tool (onedir, windowed).
 
 Build (scripts/build.ps1 does this, with work/dist paths on a local drive):
     pyinstaller installer/mat.spec --noconfirm --clean --workpath <local>/work --distpath <local>/dist
@@ -37,8 +37,8 @@ from PyInstaller.utils.win32.versioninfo import (
 ROOT = Path(SPECPATH).resolve().parent  # noqa: F821 - SPECPATH is injected by PyInstaller
 SRC = ROOT / "src"
 PKG = SRC / "mat"
-APP_NAME = "Multimedia Auto Tool"
-EXE_NAME = "MultimediaAutoTool"
+APP_NAME = "Download"  # display name (file properties, Task Manager)
+EXE_NAME = "MultimediaAutoTool"  # exe and folder name: shortcuts, pins and Setup depend on it, never change
 ICON = PKG / "resources" / "icons" / "app.ico"
 
 # --- version: VERSION file -> src/mat/_version.py (bundled as mat._version) -------------------

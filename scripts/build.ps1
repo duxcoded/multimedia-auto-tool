@@ -264,7 +264,7 @@ try {
         Copy-Item -LiteralPath $LicensesLocal -Destination (Join-Path $root "licenses") -Recurse -Force
         # Marker read by mat.core.updater.is_portable(): "Download & install" opens the release page
         # instead of running Setup.exe. Setup never installs this file.
-        $marker = "Portable copy of Multimedia Auto Tool $Version.`r`n" +
+        $marker = "Portable copy of Download $Version.`r`n" +
                   "This file tells the app not to run Setup.exe for updates. Do not delete it.`r`n"
         [System.IO.File]::WriteAllText((Join-Path $root "portable.txt"), $marker, (New-Object System.Text.ASCIIEncoding))
         # Python zipfile, not Compress-Archive / ZipFile.CreateFromDirectory: Windows PowerShell 5.1

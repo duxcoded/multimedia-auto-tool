@@ -1,6 +1,8 @@
-# Multimedia Auto Tool
+# Download
 
-[![Version](https://img.shields.io/badge/version-1.0.3-2563eb)](https://github.com/duxcoded/multimedia-auto-tool/releases/latest)
+Tên cũ / formerly: **Multimedia Auto Tool**
+
+[![Version](https://img.shields.io/badge/version-1.0.4-2563eb)](https://github.com/duxcoded/multimedia-auto-tool/releases/latest)
 [![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4)](#cai-dat)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -12,7 +14,7 @@
 
 ## Tiếng Việt
 
-Multimedia Auto Tool là ứng dụng Windows giúp bạn tải video và nhạc từ YouTube, Facebook, TikTok cùng hơn 1000 trang khác, rồi chuyển sang định dạng bạn cần (kể cả 4K, âm thanh không suy hao, Hi-Res) chỉ với vài cú bấm.
+Download là ứng dụng Windows giúp bạn tải video và nhạc từ YouTube, Facebook, TikTok cùng hơn 1000 trang khác, rồi chuyển sang định dạng bạn cần (kể cả 4K, âm thanh không suy hao, Hi-Res) chỉ với vài cú bấm.
 
 ![Trang Tải xuống, giao diện Tối, tiếng Việt](docs/screenshots/download-dark-vi.png)
 
@@ -97,21 +99,21 @@ YouTube · Facebook · Instagram · Threads · TikTok · X (Twitter) · Reddit �
 
 #### Bản cài đặt (khuyên dùng)
 
-1. Mở [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) (Releases) và tải `Multimedia-Auto-Tool-Setup-1.0.3.exe`.
+1. Mở [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) (Releases) và tải `Multimedia-Auto-Tool-Setup-1.0.4.exe`.
 2. Chạy tệp vừa tải. **Không cần quyền quản trị (admin)**: ứng dụng được cài cho riêng tài khoản của bạn vào `%LOCALAPPDATA%\Programs\Multimedia Auto Tool`. Trình cài đặt có tiếng Việt và cho chọn tạo lối tắt ngoài màn hình Desktop.
 3. Nếu Windows hiện **"Windows protected your PC"** (Windows đã bảo vệ PC của bạn): bấm **More info** (Thông tin thêm) → **Run anyway** (Vẫn chạy).
 
 Trình cài đặt chép các thành phần xử lý thẳng vào `%LOCALAPPDATA%\MultimediaAutoTool\bin` (chỉ một bản trên máy) và không bao giờ ghi đè bản mới hơn mà bạn đã cập nhật trong ứng dụng.
 
-> **Vì sao có cảnh báo SmartScreen?** Bản 1.0.3 chưa được ký số (code signing), nên Windows chưa "nhận ra" nhà phát hành. Phần mềm diệt virus cũng có thể quét lâu hơn bình thường ở lần chạy đầu. Nếu muốn chắc tệp không bị sửa, so mã SHA-256 với tệp `.sha256` đi kèm trên trang phát hành:
+> **Vì sao có cảnh báo SmartScreen?** Bản 1.0.4 chưa được ký số (code signing), nên Windows chưa "nhận ra" nhà phát hành. Phần mềm diệt virus cũng có thể quét lâu hơn bình thường ở lần chạy đầu. Nếu muốn chắc tệp không bị sửa, so mã SHA-256 với tệp `.sha256` đi kèm trên trang phát hành:
 >
 > ```powershell
-> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.0.3.exe -Algorithm SHA256
+> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.0.4.exe -Algorithm SHA256
 > ```
 
 #### Bản portable (không cần cài)
 
-1. Tải `Multimedia-Auto-Tool-1.0.3-portable.zip` từ [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
+1. Tải `Multimedia-Auto-Tool-1.0.4-portable.zip` từ [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
 2. Giải nén ra bất kỳ đâu, mở thư mục `Multimedia Auto Tool` và chạy `MultimediaAutoTool.exe`.
 
 Các thành phần xử lý nằm sẵn trong thư mục `engines\` cạnh tệp exe và được dùng tại chỗ. Lưu ý:
@@ -204,7 +206,7 @@ Nội dung cần đăng nhập: dùng [tệp cookie](#tep-cookie). Video riêng 
 | `%LOCALAPPDATA%\Programs\Multimedia Auto Tool\` | Chương trình (bản cài đặt), kèm thư mục `licenses\` |
 
 **Gỡ cài đặt thế nào?**
-Đóng ứng dụng, rồi vào **Settings → Apps → Installed apps** (Windows 11) hoặc **Apps & features** (Windows 10), chọn **Multimedia Auto Tool** → **Uninstall**. Trình gỡ luôn xoá thư mục chương trình, sau đó hỏi có xoá luôn cài đặt, nhật ký và các thành phần đã tải không (mặc định **Không**). Tệp video, âm thanh bạn đã tải hoặc chuyển đổi **không bao giờ bị xoá**.
+Đóng ứng dụng, rồi vào **Settings → Apps → Installed apps** (Windows 11) hoặc **Apps & features** (Windows 10), chọn **Download** → **Uninstall**. Trình gỡ luôn xoá thư mục chương trình, sau đó hỏi có xoá luôn cài đặt, nhật ký và các thành phần đã tải không (mặc định **Không**). Tệp video, âm thanh bạn đã tải hoặc chuyển đổi **không bao giờ bị xoá**.
 Với bản portable: xoá thư mục đã giải nén; muốn sạch hoàn toàn thì xoá thêm `%LOCALAPPDATA%\MultimediaAutoTool` và `%APPDATA%\MultimediaAutoTool`.
 
 **Tăng tốc phần cứng không được dùng?**
@@ -280,7 +282,7 @@ Chỉ tải nội dung mà bạn sở hữu hoặc có quyền tải. Hãy tôn 
 
 ### Giấy phép
 
-Multimedia Auto Tool phát hành theo [giấy phép MIT](LICENSE) — © 2026 dunx.
+Download phát hành theo [giấy phép MIT](LICENSE) — © 2026 dunx.
 
 Phần mềm bên thứ ba đi kèm hoặc được sử dụng:
 
@@ -293,13 +295,13 @@ Phần mềm bên thứ ba đi kèm hoặc được sử dụng:
 
 Toàn văn các giấy phép (GPL v3, LGPL v3, Unlicense, MIT và giấy phép của các thư viện Python đi kèm) cùng tệp `THIRD-PARTY-NOTICES.md` nằm trong thư mục `licenses\` cạnh tệp exe, ở cả bản cài đặt lẫn bản portable.
 
-**Về FFmpeg (GPL v3):** bản cài đặt và bản portable kèm nguyên vẹn, không sửa đổi `ffmpeg.exe` và `ffprobe.exe` từ bản build GPL của [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) (trước đây là BtbN/FFmpeg-Builds). Ứng dụng chỉ gọi chúng như chương trình riêng, không liên kết vào mã của mình, nên mã của Multimedia Auto Tool vẫn theo MIT. Mã nguồn FFmpeg đúng bản đóng gói được đính kèm mỗi bản phát hành dưới tên `ffmpeg-source-<commit>.tar.gz`; script build và phiên bản các thư viện đi kèm có tại [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds).
+**Về FFmpeg (GPL v3):** bản cài đặt và bản portable kèm nguyên vẹn, không sửa đổi `ffmpeg.exe` và `ffprobe.exe` từ bản build GPL của [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) (trước đây là BtbN/FFmpeg-Builds). Ứng dụng chỉ gọi chúng như chương trình riêng, không liên kết vào mã của mình, nên mã của ứng dụng vẫn theo MIT. Mã nguồn FFmpeg đúng bản đóng gói được đính kèm mỗi bản phát hành dưới tên `ffmpeg-source-<commit>.tar.gz`; script build và phiên bản các thư viện đi kèm có tại [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds).
 
 ### Tác giả
 
 **dunx** — [github.com/duxcoded](https://github.com/duxcoded)
 
-[↑ Lên đầu](#multimedia-auto-tool) · [English ↓](#english)
+[↑ Lên đầu](#download) · [English ↓](#english)
 
 ---
 
@@ -307,9 +309,9 @@ Toàn văn các giấy phép (GPL v3, LGPL v3, Unlicense, MIT và giấy phép c
 
 ## English
 
-Multimedia Auto Tool is a Windows app that downloads video and music from YouTube, Facebook, TikTok and 1000+ other sites, then converts them to the format you need (including 4K, Lossless and Hi-Res) in a few clicks.
+Download is a Windows app that downloads video and music from YouTube, Facebook, TikTok and 1000+ other sites, then converts them to the format you need (including 4K, Lossless and Hi-Res) in a few clicks.
 
-![Download page, Light theme, English](docs/screenshots/download-light-en.png)
+![Downloads page, Light theme, English](docs/screenshots/download-light-en.png)
 
 **Contents:** [Features](#features) · [Supported platforms](#supported-platforms) · [Installation](#installation) · [Quick guide](#quick-guide) · [FAQ](#faq) · [For developers](#for-developers) · [Legal & license](#legal) · [Tiếng Việt ↑](#tieng-viet)
 
@@ -392,21 +394,21 @@ YouTube · Facebook · Instagram · Threads · TikTok · X (Twitter) · Reddit �
 
 #### Installer (recommended)
 
-1. Open the [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) page and download `Multimedia-Auto-Tool-Setup-1.0.3.exe`.
+1. Open the [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) page and download `Multimedia-Auto-Tool-Setup-1.0.4.exe`.
 2. Run it. **No admin rights needed**: the app installs for your account only, into `%LOCALAPPDATA%\Programs\Multimedia Auto Tool`. The installer is available in English and Vietnamese and can add a Desktop shortcut.
 3. If Windows shows **"Windows protected your PC"**, click **More info** → **Run anyway**.
 
 The installer copies the engines straight into `%LOCALAPPDATA%\MultimediaAutoTool\bin` (a single copy on the machine) and never overwrites a newer engine you already updated from inside the app.
 
-> **Why the SmartScreen warning?** Version 1.0.3 is not code-signed yet, so Windows does not recognize the publisher. Antivirus software may also take longer than usual to scan it on first run. To make sure the file was not tampered with, compare its SHA-256 with the `.sha256` file on the Releases page:
+> **Why the SmartScreen warning?** Version 1.0.4 is not code-signed yet, so Windows does not recognize the publisher. Antivirus software may also take longer than usual to scan it on first run. To make sure the file was not tampered with, compare its SHA-256 with the `.sha256` file on the Releases page:
 >
 > ```powershell
-> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.0.3.exe -Algorithm SHA256
+> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.0.4.exe -Algorithm SHA256
 > ```
 
 #### Portable version (no install)
 
-1. Download `Multimedia-Auto-Tool-1.0.3-portable.zip` from [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
+1. Download `Multimedia-Auto-Tool-1.0.4-portable.zip` from [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
 2. Extract it anywhere, open the `Multimedia Auto Tool` folder and run `MultimediaAutoTool.exe`.
 
 The engines ship in the `engines\` folder next to the exe and are used in place. Note:
@@ -421,7 +423,7 @@ The engines ship in the `engines\` folder next to the exe and are used in place.
 
 #### Download a video
 
-1. Open the **Download** page, paste one or more links into **Links** (one per line), or click **Paste**. The app shows which platform each link belongs to (e.g. YouTube, Threads).
+1. Open the **Downloads** page, paste one or more links into **Links** (one per line), or click **Paste**. The app shows which platform each link belongs to (e.g. YouTube, Threads).
 2. (Optional) Click **Analyze** to preview the title, channel, length and available qualities.
 3. Under **Options**, pick **Video**, a **Quality** (e.g. 1080p or 4K 2160p) and a **Container** (MP4, MKV, WebM). If the video does not offer the exact quality you chose, the app downloads the closest one available.
 4. (Optional) Planning to send the video through an app such as WhatsApp? Tick **Easy to share (H.264)** (off by default) so the file is always an MP4 with H.264 video and AAC audio. In return, the resolution can be lower and converting may take extra time ([details](#whatsapp-video)).
@@ -477,7 +479,7 @@ YouTube's "Best available" quality is often **VP9 or AV1** (even inside an `.mp4
 **WhatsApp will not accept the downloaded video?**
 Some sites serve video compressed with **VP9, AV1 or HEVC**. The file is still named `.mp4`, but some apps, WhatsApp for example, refuse it. Try one of these two ways to get an H.264 file, which is more widely supported:
 
-- **Download it again**: on the **Download** page, pick **Video**, tick **Easy to share (H.264)** and download the link again. The app prefers an H.264 version from the site and, when there is none, converts the file after the download. The new file name gets an extra ` (H.264)`, so it does not clash with your earlier download.
+- **Download it again**: on the **Downloads** page, pick **Video**, tick **Easy to share (H.264)** and download the link again. The app prefers an H.264 version from the site and, when there is none, converts the file after the download. The new file name gets an extra ` (H.264)`, so it does not clash with your earlier download.
 - **Use the file you already have**: open the **Convert** page, add the file, pick the **MP4 H.264 (most compatible)** preset and click **Convert**.
 
 With **Easy to share (H.264)** on, the resolution can be lower than "Best available": a Threads post offering 1080p in VP9 may offer only 720p in H.264, and 4K YouTube videos usually have no H.264 version. Converting runs on the CPU, so it takes extra time; if it fails, the app says so and keeps the downloaded file.
@@ -499,7 +501,7 @@ Sign-in required: use a [cookies file](#cookies-file). Private or region-blocked
 | `%LOCALAPPDATA%\Programs\Multimedia Auto Tool\` | The program (installer version), including the `licenses\` folder |
 
 **How do I uninstall?**
-Close the app, then go to **Settings → Apps → Installed apps** (Windows 11) or **Apps & features** (Windows 10), select **Multimedia Auto Tool** → **Uninstall**. The uninstaller always removes the program folder, then asks whether to also delete your settings, logs and downloaded engines (default **No**). Your downloaded and converted media files are **never deleted**.
+Close the app, then go to **Settings → Apps → Installed apps** (Windows 11) or **Apps & features** (Windows 10), select **Download** → **Uninstall**. The uninstaller always removes the program folder, then asks whether to also delete your settings, logs and downloaded engines (default **No**). Your downloaded and converted media files are **never deleted**.
 Portable version: delete the extracted folder; for a full clean-up also delete `%LOCALAPPDATA%\MultimediaAutoTool` and `%APPDATA%\MultimediaAutoTool`.
 
 **Hardware acceleration is not used?**
@@ -575,7 +577,7 @@ Only download content you own or have permission to download. Respect copyright 
 
 ### License
 
-Multimedia Auto Tool is released under the [MIT License](LICENSE) — © 2026 dunx.
+Download is released under the [MIT License](LICENSE) — © 2026 dunx.
 
 Bundled or used third-party software:
 
@@ -588,10 +590,10 @@ Bundled or used third-party software:
 
 The full license texts (GPL v3, LGPL v3, Unlicense, MIT and the licenses of the bundled Python libraries) and a `THIRD-PARTY-NOTICES.md` file are in the `licenses\` folder next to the exe, in both the installer and the portable version.
 
-**About FFmpeg (GPL v3):** the installer and the portable zip include unmodified `ffmpeg.exe` and `ffprobe.exe` binaries from the GPL build of [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) (formerly BtbN/FFmpeg-Builds). The app only runs them as separate programs and does not link them into its own code, so Multimedia Auto Tool's code stays under MIT. The FFmpeg source code matching the bundled binaries is attached to every release as `ffmpeg-source-<commit>.tar.gz`; the build scripts and the versions of the bundled libraries are available at [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds).
+**About FFmpeg (GPL v3):** the installer and the portable zip include unmodified `ffmpeg.exe` and `ffprobe.exe` binaries from the GPL build of [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) (formerly BtbN/FFmpeg-Builds). The app only runs them as separate programs and does not link them into its own code, so the app's own code stays under MIT. The FFmpeg source code matching the bundled binaries is attached to every release as `ffmpeg-source-<commit>.tar.gz`; the build scripts and the versions of the bundled libraries are available at [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds).
 
 ### Author
 
 **dunx** — [github.com/duxcoded](https://github.com/duxcoded)
 
-[↑ Back to top](#multimedia-auto-tool) · [Tiếng Việt ↑](#tieng-viet)
+[↑ Back to top](#download) · [Tiếng Việt ↑](#tieng-viet)
