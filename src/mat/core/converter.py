@@ -149,6 +149,9 @@ class StreamInfo:
     pix_fmt: str = ""  # video only, e.g. "yuv420p10le"
     codec_tag: str = ""  # container tag, e.g. "avc1"
     duration: float | None = None  # seconds; None = the container does not say
+    rotation: int = 0  # video only: display rotation 0 / 90 / 180 / 270 (Display Matrix or "rotate" tag)
+    sar: str = ""  # video only: sample aspect ratio "1:1" ("0:1" is reported as "1:1"); "" = unknown
+    color_transfer: str = ""  # video only, e.g. "bt709", "smpte2084" (PQ), "arib-std-b67" (HLG)
 
 
 @dataclass(frozen=True)
@@ -244,6 +247,32 @@ def _rate(v: Any) -> float | None:
         return None
 
 
+def _rotation(s: dict) -> int:
+    """Display rotation of a video stream, normalised to 0/90/180/270.
+
+    ffprobe reports the Display Matrix as ``side_data_list[].rotation`` (e.g. ``-90``); older muxers
+    use a ``rotate`` tag instead. Either way only the multiple of 90 matters for the frame size."""
+    raw: Any = None
+    for side in s.get("side_data_list") or []:
+        if isinstance(side, dict) and side.get("rotation") is not None:
+            raw = side.get("rotation")
+            break
+    if raw is None:
+        raw = (s.get("tags") or {}).get("rotate")
+    try:
+        deg = round(float(raw) / 90) * 90 % 360
+    except (TypeError, ValueError):
+        return 0
+    return int(deg)
+
+
+def _sar(v: Any) -> str:
+    text = str(v or "").strip()
+    if not text or text in ("N/A", "0:0"):
+        return ""
+    return "1:1" if text == "0:1" else text
+
+
 def parse_file_info(data: dict, path: Path) -> FileInfo:
     """Pure. ``ffprobe -show_format -show_streams -of json`` -> :class:`FileInfo`."""
     fmt = data.get("format") or {}
@@ -251,6 +280,7 @@ def parse_file_info(data: dict, path: Path) -> FileInfo:
     for s in data.get("streams") or []:
         ctype = s.get("codec_type")
         kind = ctype if ctype in ("video", "audio", "subtitle") else "data"
+        is_video = kind == "video"
         bit_depth = _to_int(s.get("bits_per_raw_sample"))
         if kind == "audio" and bit_depth is None:
             bit_depth = _SAMPLE_FMT_BITS.get(str(s.get("sample_fmt", "")))
@@ -274,6 +304,9 @@ def parse_file_info(data: dict, path: Path) -> FileInfo:
                 pix_fmt=str(s.get("pix_fmt") or "") if kind == "video" else "",
                 codec_tag=str(s.get("codec_tag_string") or ""),
                 duration=_stream_duration(s),
+                rotation=_rotation(s) if is_video else 0,
+                sar=_sar(s.get("sample_aspect_ratio")) if is_video else "",
+                color_transfer=str(s.get("color_transfer") or "") if is_video else "",
             )
         )
     duration = _to_float(fmt.get("duration"))

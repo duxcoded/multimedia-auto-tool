@@ -91,8 +91,8 @@ def visible_texts(root: QWidget) -> list[str]:
 # --------------------------------------------------------------------------- language / theme
 def test_language_switch_retranslates_every_page(win: QWidget) -> None:
     translator = i18n.translator()
-    pages = [win.download_page, win.convert_page, win.settings_page, win.about_page]
-    for i in range(4):
+    pages = [win.download_page, win.convert_page, win.merge_page, win.settings_page, win.about_page]
+    for i in range(len(pages)):
         win.show_page(i)
         pump()
     english = [visible_texts(p) for p in pages]
@@ -107,7 +107,7 @@ def test_language_switch_retranslates_every_page(win: QWidget) -> None:
     assert not translator._missing, f"missing i18n keys: {translator._missing}"  # noqa: SLF001
     for texts in vietnamese:
         raw = [t for t in texts if "." in t and " " not in t and t.split(".")[0] in
-               {"app", "nav", "download", "convert", "settings", "about", "update", "common", "error"}]
+               {"app", "nav", "download", "convert", "merge", "settings", "about", "update", "common", "error"}]
         assert not raw, f"raw i18n keys on screen: {raw}"
 
     translator.load("en")
@@ -257,7 +257,7 @@ def _files(tmp_path: Path, *names: str) -> list[str]:
 
 
 def test_convert_hi_res_badges_and_upsample_warning(win: QWidget, tmp_path: Path) -> None:
-    win.show_page(1)
+    win.show_page("convert")
     cp = win.convert_page
     assert not cp.table.isVisibleTo(cp) and not cp.source_count.isVisibleTo(cp)
     cp.add_paths(_files(tmp_path, "master.flac"))
@@ -287,7 +287,7 @@ def test_convert_hi_res_badges_and_upsample_warning(win: QWidget, tmp_path: Path
 
 
 def test_convert_queue_gets_options_info_and_caps(win: QWidget, fake: FakeBackend, tmp_path: Path) -> None:
-    win.show_page(1)
+    win.show_page("convert")
     cp = win.convert_page
     assert wait_until(lambda: cp._hw_state == "done")  # noqa: SLF001
     cp.add_paths(_files(tmp_path, "clip.mp4", "notes.txt"))
@@ -308,7 +308,7 @@ def test_convert_queue_gets_options_info_and_caps(win: QWidget, fake: FakeBacken
 
 def test_hw_detection_saves_cache_on_gui_thread(win: QWidget, fake: FakeBackend) -> None:
     fake.cached_caps = None
-    win.show_page(1)
+    win.show_page("convert")
     cp = win.convert_page
     assert wait_until(lambda: cp._hw_state == "done")  # noqa: SLF001
     assert fake.hw_detections == 1
@@ -317,7 +317,7 @@ def test_hw_detection_saves_cache_on_gui_thread(win: QWidget, fake: FakeBackend)
 
     # cached caps: no new detection; Settings "Re-detect" forces one
     fake.cached_caps = HwCaps(h264_qsv=True)
-    win.show_page(2)
+    win.show_page("settings")
     win.settings_page.btn_redetect.click()
     assert wait_until(lambda: fake.hw_detections == 2)
     pump()
@@ -328,7 +328,7 @@ def test_convert_form_fits_minimum_window(win: QWidget) -> None:
     i18n.translator().load("vi")
     win.showNormal()
     win.resize(1000, 680)
-    win.show_page(1)
+    win.show_page("convert")
     pump(200)
     cp = win.convert_page
     area = cp.findChild(QScrollArea)
@@ -437,7 +437,7 @@ def test_silent_check_ignores_network_errors(win: QWidget, fake: FakeBackend) ->
 
 def test_engine_update_refused_while_jobs_run(win: QWidget, fake: FakeBackend) -> None:
     ap = win.about_page
-    win.show_page(3)
+    win.show_page("about")
     ap.check_engines()
     assert wait_until(lambda: bool(ap.pending_engines()))
     dq = fake.download_queue()
@@ -620,7 +620,7 @@ def test_tiny_work_area_lowers_minimum_and_page_scrolls(app: QApplication,  # no
     w = mw_mod.MainWindow()
     try:
         w.show()
-        w.show_page(1)
+        w.show_page("convert")
         pump()
         assert w.y() + w.height() + mw_mod.FRAME_H <= 600
         area = w.convert_page.findChild(QScrollArea, "pageScroll")
@@ -800,7 +800,7 @@ def test_pages_build_when_core_modules_missing(app: QApplication) -> None:  # no
     try:
         assert w.download_page.banner.isVisibleTo(w.download_page)
         assert not w.download_page.btn_download.isEnabled() or w.download_page.banner.isVisibleTo(w.download_page)
-        w.show_page(1)
+        w.show_page("convert")
         pump()
         assert w.convert_page.banner.isVisibleTo(w.convert_page)
         assert w.about_page._app_state == "unavailable"  # noqa: SLF001
@@ -1039,7 +1039,7 @@ def test_v102_about_lists_supported_platforms(win: QWidget) -> None:
     from mat.core import platforms
 
     ap = win.about_page
-    win.show_page(3)
+    win.show_page("about")
     pump()
     names = [p.name for p in platforms.POPULAR]
     assert [c.text() for c in ap.platform_chips] == names

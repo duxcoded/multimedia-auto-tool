@@ -381,9 +381,14 @@ function Set-UserData([bool]$CheckUpdates = $false) {
 }
 
 # The window size, the hardware list and the time of the last check change whenever the app runs.
-function Get-UserData {
+# The new version may add settings of its own (1.1.0: merge_*). With -Keys only the settings the old version
+# wrote are compared: each of them must still be there with the same value.
+function Get-SettingKeys { @(([IO.File]::ReadAllText($SettingsFile) | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $_.Name }) }
+
+function Get-UserData([string[]]$Keys = @()) {
     $s = [IO.File]::ReadAllText($SettingsFile) | ConvertFrom-Json
-    $lines = $s.PSObject.Properties | Where-Object { $_.Name -notin @("window_geometry", "window_maximized", "hw_caps_cache", "last_update_check") } |
+    $lines = $s.PSObject.Properties |
+        Where-Object { $_.Name -notin @("window_geometry", "window_maximized", "hw_caps_cache", "last_update_check") -and ($Keys.Count -eq 0 -or $_.Name -in $Keys) } |
         Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }
     $files = @(Get-ChildItem -LiteralPath $Videos -Recurse -File) + @(Get-ChildItem -LiteralPath (Join-Path $DataDir "bin") -File) |
         Sort-Object FullName | ForEach-Object { "$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" }
@@ -607,6 +612,7 @@ try {
     $OldVersion = (Get-Item -LiteralPath $OldSetup).VersionInfo.ProductVersion.Trim()
     $Version = (Get-Item -LiteralPath $NewSetup).VersionInfo.ProductVersion.Trim()
     $OldLabel = (Get-Item -LiteralPath $OldSetup).VersionInfo.ProductName.Trim()  # the old name up to 1.0.3
+    $OldIsNamed = $OldLabel -eq $Name  # from 1.0.4 on, the shortcuts of the old version have the new name too
     $os = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
     Write-Result "$OldLabel $OldVersion ($($hash.ToLowerInvariant()))"
     Write-Result "$Name $Version ($((Get-FileHash -LiteralPath $NewSetup -Algorithm SHA256).Hash.ToLowerInvariant()))"
@@ -621,7 +627,7 @@ try {
         Test-Installed $OldVersion $DefaultDir $OldLabel $OldLabel $OldLabel
         Initialize-App $DefaultDir $OldLabel
         Set-UserData
-        $before = Get-UserData; $logStart = Get-LogStart
+        $before = Get-UserData; $keys = Get-SettingKeys; $logStart = Get-LogStart
         [void][Diagnostics.Process]::Start((Join-Path $DefaultDir $ExeName))
         [void](Wait-AppWindow)
         Save-Picture "a-before"
@@ -630,7 +636,7 @@ try {
         Test-Installed $Version $DefaultDir $Name $Name
         Save-Picture "a-app"
         Close-App
-        Check "settings, engines and videos are unchanged" ((Get-UserData) -eq $before)
+        Check "settings, engines and videos are unchanged" ((Get-UserData $keys) -eq $before)
         Check "the log goes on in the same file" ((Get-LogStart) -eq $logStart)
         if ($Pictures) {
             $Shell.MinimizeAll(); Start-Sleep -Seconds 1; Save-Picture "a-desktop"
@@ -648,7 +654,7 @@ try {
         Invoke-Update
         Test-Installed $Version $DefaultDir $Name $Name
         Test-Uninstall $DefaultDir
-        Check "settings, engines and videos are unchanged" ((Get-UserData) -eq $before)
+        Check "settings, engines and videos are unchanged" ((Get-UserData $keys) -eq $before)
     }
 
     Invoke-Case "b1" "update without a desktop icon, in a folder of the user with Vietnamese letters" {
@@ -671,8 +677,16 @@ try {
     }
 
     Invoke-Case "c1" "the user has own shortcuts '$Name' before the update" {
-        Install-Silent $OldSetup @("/TASKS=desktopicon")
-        New-UserShortcut $Desktop; New-UserShortcut $Programs
+        if ($OldIsNamed) {
+            # Ours are called '$Name' already: the user's own can only be there too if they came first,
+            # then the old Setup gave ours the second name.
+            New-UserShortcut $Desktop; New-UserShortcut $Programs
+            Install-Silent $OldSetup @("/TASKS=desktopicon")
+            Test-Installed $OldVersion $DefaultDir $SecondName $SecondName $OldLabel
+        } else {
+            Install-Silent $OldSetup @("/TASKS=desktopicon")
+            New-UserShortcut $Desktop; New-UserShortcut $Programs
+        }
         foreach ($n in 1, 2) {
             Invoke-Update
             Test-Installed $Version $DefaultDir $SecondName $SecondName
@@ -708,10 +722,20 @@ try {
     }
 
     Invoke-Case "c5" "both names belong to the user" {
-        Install-Silent $OldSetup @("/TASKS=desktopicon")
-        foreach ($folder in @($Desktop, $Programs)) { New-UserShortcut $folder; New-UserShortcut $folder "$SecondName.url" }
+        if ($OldIsNamed) {
+            # As in c1: the user's files come first, so the old version has no shortcut at all, nor the new one.
+            foreach ($folder in @($Desktop, $Programs)) { New-UserShortcut $folder; New-UserShortcut $folder "$SecondName.url" }
+            Install-Silent $OldSetup @("/TASKS=desktopicon")
+            Test-Installed $OldVersion $DefaultDir "" "" $OldLabel
+            $kept = ""
+        } else {
+            # The shortcuts under the old name stay: there is no free name for new ones.
+            Install-Silent $OldSetup @("/TASKS=desktopicon")
+            foreach ($folder in @($Desktop, $Programs)) { New-UserShortcut $folder; New-UserShortcut $folder "$SecondName.url" }
+            $kept = $OldLabel
+        }
         Invoke-Update
-        Test-Installed $Version $DefaultDir $OldLabel $OldLabel
+        Test-Installed $Version $DefaultDir $kept $kept
         Test-Uninstall $DefaultDir
         Start-Step "new installation"
         Install-Silent $NewSetup @("/TASKS=desktopicon")
@@ -770,7 +794,7 @@ try {
         Install-Silent $OldSetup @("/TASKS=desktopicon")
         Initialize-App $DefaultDir $OldLabel
         Set-UserData
-        $before = Get-UserData
+        $before = Get-UserData; $keys = Get-SettingKeys
         try {
             Start-Feed $Version
             [void][Diagnostics.Process]::Start((Join-Path $DefaultDir $ExeName))
@@ -789,7 +813,7 @@ try {
             $setups = { @(Get-ChildItem -LiteralPath (Join-Path $DataDir "tmp") -Filter "*Setup*" -ErrorAction SilentlyContinue).Count }
             Check "the new app removes the downloaded Setup" (Wait-Until { (& $setups) -eq 0 } 60)
             Close-App
-            Check "settings, engines and videos are unchanged" ((Get-UserData) -eq $before)
+            Check "settings, engines and videos are unchanged" ((Get-UserData $keys) -eq $before)
             $asked = @(Receive-Job $script:Feed.Job -Keep | Where-Object { $_ -match " GET " })
             $asked | Select-Object -Unique | ForEach-Object { Write-Result "       $_" }
             Check "the request came from the old version" (@($asked | Where-Object { $_ -like "MultimediaAutoTool/$OldVersion GET */releases/latest 200" }).Count -gt 0)

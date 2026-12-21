@@ -11,22 +11,26 @@ from __future__ import annotations
 
 import importlib
 import logging
+import subprocess
+from pathlib import Path
 from typing import Any
 
 from mat.core import engines, settings
 
 log = logging.getLogger("mat.ui.backend")
 
-OPTIONAL_MODULES = ("downloader", "converter", "hwaccel", "updater")
+OPTIONAL_MODULES = ("downloader", "converter", "merger", "hwaccel", "updater")
+THUMB_TIMEOUT_S = 15.0
 
 
 class Backend:
-    """Holds the lazily imported core modules and the two job queues (one per app)."""
+    """Holds the lazily imported core modules and the job queues (download, convert, merge; one each per app)."""
 
     def __init__(self) -> None:
         self._modules: dict[str, Any] = {}
         self._download_queue: Any = None
         self._convert_queue: Any = None
+        self._merge_queue: Any = None
 
     # ---- modules -------------------------------------------------------------
     def module(self, name: str) -> Any | None:
@@ -88,6 +92,27 @@ class Backend:
     def invalidate_engines(self) -> None:
         engines.invalidate_cache()
 
+    def frame_thumbnail(self, path: str | Path, at: float = 0.0, width: int = 160,
+                        timeout: float = THUMB_TIMEOUT_S) -> bytes | None:
+        """Blocking (worker thread): one PNG frame of *path* at *at* seconds, *width* px wide.
+
+        Merge page rows only. ``None`` when ffmpeg is missing or the file has no picture. The path goes
+        to ffmpeg as one argv item (no shell); stdout is the image, nothing is written to disk.
+        """
+        ffmpeg = engines.find("ffmpeg")
+        if ffmpeg is None:
+            return None
+        args = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", f"{max(0.0, at):.2f}",
+                "-i", str(path), "-map", "0:v:0", "-frames:v", "1", "-vf", f"scale={int(width)}:-2",
+                "-f", "image2pipe", "-c:v", "png", "-"]
+        try:
+            res = subprocess.run(args, capture_output=True, timeout=timeout, check=False,  # noqa: S603
+                                 **engines.popen_kwargs())
+        except (OSError, subprocess.TimeoutExpired):
+            log.info("backend: thumbnail of %s failed", path, exc_info=True)
+            return None
+        return res.stdout if res.returncode == 0 and res.stdout.startswith(b"\x89PNG") else None
+
     # ---- queues --------------------------------------------------------------
     def download_queue(self) -> Any | None:
         if self._download_queue is None:
@@ -101,6 +126,15 @@ class Backend:
                                                    settings.current().max_parallel_converts)
         return self._convert_queue
 
+    def merge_queue(self) -> Any | None:
+        """``merger.MergeQueue``; shares ``max_parallel_converts`` with the convert queue."""
+        if self._merge_queue is None:
+            self._merge_queue = self._make_queue("merger", "MergeQueue", settings.current().max_parallel_converts)
+        return self._merge_queue
+
+    def _queues(self) -> tuple[Any, ...]:
+        return (self._download_queue, self._convert_queue, self._merge_queue)
+
     def _make_queue(self, module: str, cls_name: str, max_parallel: int) -> Any | None:
         mod = self.module(module)
         cls = getattr(mod, cls_name, None) if mod is not None else None
@@ -113,17 +147,19 @@ class Backend:
             return None
 
     def set_max_parallel(self, kind: str, value: int) -> None:
-        queue = self._download_queue if kind == "download" else self._convert_queue
-        if queue is None:
-            return
-        try:
-            queue.max_parallel = value
-        except Exception:  # noqa: BLE001
-            log.exception("backend: cannot set max_parallel on %s queue", kind)
+        """*kind* "download" sets the download queue, "convert" the convert and merge queues."""
+        queues = (self._download_queue,) if kind == "download" else (self._convert_queue, self._merge_queue)
+        for queue in queues:
+            if queue is None:
+                continue
+            try:
+                queue.max_parallel = value
+            except Exception:  # noqa: BLE001
+                log.exception("backend: cannot set max_parallel on %s queue", kind)
 
     def is_busy(self) -> bool:
-        """True when a download or conversion is queued or running (engines must not be replaced)."""
-        for queue in (self._download_queue, self._convert_queue):
+        """True when a download, conversion or merge is queued or running (engines must not be replaced)."""
+        for queue in self._queues():
             if queue is None:
                 continue
             try:
@@ -135,7 +171,7 @@ class Backend:
 
     def shutdown(self, timeout_ms: int = 5000) -> None:
         """Cancel jobs and wait for worker threads (``closeEvent``). Uses ``queue.shutdown`` if present."""
-        for queue in (self._download_queue, self._convert_queue):
+        for queue in self._queues():
             if queue is None:
                 continue
             fn = getattr(queue, "shutdown", None)
@@ -148,7 +184,7 @@ class Backend:
                 log.exception("backend: queue shutdown failed")
 
     def cancel_all(self) -> None:
-        for queue in (self._download_queue, self._convert_queue):
+        for queue in self._queues():
             if queue is None:
                 continue
             try:

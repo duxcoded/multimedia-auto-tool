@@ -1,4 +1,4 @@
-"""One row of a download / convert queue.
+"""One row of a download / convert / merge queue.
 
 Binds to a core job (``DownloadJob`` / ``ConvertJob``, see 01-architecture section 3-4):
 ``progress(float pct, str speed, str eta)``, ``status_changed(str key)``, ``finished(str path)``,
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from mat.core.i18n import tr
+from mat.ui.merge_logic import merge_error_key
 from mat.ui.widgets.common import (
     ElidedLabel,
     cover_pixmap,
@@ -59,7 +60,7 @@ class JobRow(QFrame):
         super().__init__(parent)
         self.setObjectName("jobRow")
         self.job_id = job_id
-        self.kind = kind  # "download" | "convert"
+        self.kind = kind  # "download" | "convert" | "merge"
         self.output_dir = Path(output_dir) if output_dir else None
         self.output_path: str = ""
         self.error_key: str = ""
@@ -165,7 +166,8 @@ class JobRow(QFrame):
             self._state = "running"
             self._apply_state()
         if self._status_key in ("common.status.queued", "download.status.preparing", "convert.status.probing"):
-            self._status_key = "download.status.downloading" if self.kind == "download" else "convert.status.converting"
+            self._status_key = {"download": "download.status.downloading",
+                                "merge": "merge.status.merging"}.get(self.kind, "convert.status.converting")
         self._pct = max(0.0, min(100.0, float(pct)))
         self._speed = speed or ""
         self._eta = eta or ""
@@ -214,7 +216,8 @@ class JobRow(QFrame):
     def set_started(self) -> None:
         if self._state == "queued":
             self._state = "running"
-            self._status_key = "download.status.preparing" if self.kind == "download" else "convert.status.probing"
+            self._status_key = {"download": "download.status.preparing",
+                                "merge": "merge.status.merging"}.get(self.kind, "convert.status.probing")
             self._apply_state()
             self._update_texts()
 
@@ -273,8 +276,8 @@ class JobRow(QFrame):
             self.meta_label.setText("  ·  ".join(parts))
         elif st == "done":
             self.state_label.setText(tr("common.status.done"))
-            text = self.output_path or tr(
-                "download.status.done" if self.kind == "download" else "convert.status.done")
+            text = self.output_path or tr({"download": "download.status.done",
+                                           "merge": "merge.status.done"}.get(self.kind, "convert.status.done"))
             if self.encoder():
                 text = f"{tr('convert.job_encoder', encoder=self.encoder())}  ·  {text}"
             self.meta_label.setText(text)
@@ -283,12 +286,13 @@ class JobRow(QFrame):
             self.meta_label.setText(self.error_text())
         elif st == "cancelled":
             self.state_label.setText(tr("common.status.cancelled"))
-            self.meta_label.setText(tr("common.status.cancelled_hint" if self.kind == "download"
-                                       else "convert.status.cancelled_hint"))
+            self.meta_label.setText(tr({"download": "common.status.cancelled_hint",
+                                        "merge": "merge.status.cancelled_hint"}.get(self.kind,
+                                                                                   "convert.status.cancelled_hint")))
 
     def encoder(self) -> str:
-        """Encoder actually used by a convert job (``ConvertJob.used_encoder``, e.g. ``hevc_qsv``)."""
-        if self.kind != "convert" or self._job is None:
+        """Encoder actually used by a convert / merge job (``used_encoder``, e.g. ``hevc_qsv``)."""
+        if self.kind not in ("convert", "merge") or self._job is None:
             return ""
         value = getattr(self._job, "used_encoder", None)
         return value if isinstance(value, str) else ""
@@ -333,7 +337,10 @@ class JobRow(QFrame):
             open_path(self.output_dir)
 
     def error_text(self) -> str:
-        return tr_safe(self.error_key or "error.generic", **self.error_params)
+        key = self.error_key or "error.generic"
+        if self.kind == "merge":
+            key = merge_error_key(key)
+        return tr_safe(key, **self.error_params)
 
     def log_text(self) -> str:
         parts = []

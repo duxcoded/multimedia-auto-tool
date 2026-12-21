@@ -1,6 +1,6 @@
 """In-process fakes that follow the core contracts in ``project-docs/01-architecture.md``.
 
-* :class:`FakeDownloadQueue` / :class:`FakeConvertQueue` - same signals and methods as the real
+* :class:`FakeDownloadQueue` / :class:`FakeConvertQueue` / :class:`FakeMergeQueue` - same signals and methods as the real
   queues; jobs never start on their own: tests drive them with ``start / progress / status /
   finish / fail`` which emit the job signals exactly like a running job would.
 * :class:`FakeUpdater` - module-like object with ``check_app_update``, ``download_and_install_app``,
@@ -115,6 +115,14 @@ class StreamInfo:
     bit_depth: int | None = None
     bitrate: int | None = None
     language: str | None = None
+    attached_pic: bool = False
+    profile: str = ""
+    pix_fmt: str = ""
+    codec_tag: str = ""
+    duration: float | None = None
+    rotation: int = 0  # merge fast path, display frame
+    sar: str = ""
+    color_transfer: str = ""
 
 
 @dataclass(frozen=True)
@@ -125,10 +133,11 @@ class FileInfo:
     format_name: str
     bitrate: int | None
     streams: list[StreamInfo]
+    start_time: float = 0.0
 
     @property
     def video(self) -> StreamInfo | None:
-        return next((s for s in self.streams if s.kind == "video"), None)
+        return next((s for s in self.streams if s.kind == "video" and not s.attached_pic), None)
 
     @property
     def audio(self) -> StreamInfo | None:
@@ -181,6 +190,43 @@ def make_file_info(path: str | Path) -> FileInfo:
         StreamInfo(1, "audio", "aac", sample_rate=48000, channels=2, bitrate=192000),
     ]
     return FileInfo(p, 634.0, 1_288_490_188, "mov,mp4", 16_000_000, streams)
+
+
+AUDIO_EXTS = {".mp3", ".m4a", ".flac", ".wav", ".opus", ".ogg", ".aac", ".wma", ".aiff"}
+
+
+def make_info(path: str | Path, *, duration: float = 10.0, video: tuple | None | str = "auto",
+              audio: tuple | None | str = "auto", size: int = 25_000_000, **video_kw: Any) -> Any:
+    """A REAL ``converter.FileInfo`` with exactly the streams a merge test needs (the real
+    ``merger.plan_merge`` reads it).
+
+    ``video=(codec, width, height, fps)``, ``None`` (no picture) or ``"auto"`` (H.264 1080p30 unless the
+    extension is an audio one); ``audio=(codec, sample_rate, channels[, bit_depth])`` or ``None``;
+    ``video_kw`` go to the video StreamInfo (``rotation``, ``pix_fmt``, ``color_transfer``...).
+    """
+    from mat.core.converter import FileInfo as RealFileInfo
+    from mat.core.converter import StreamInfo as RealStreamInfo
+
+    ext = Path(path).suffix.lower()
+    if video == "auto":
+        video = None if ext in AUDIO_EXTS else ("h264", 1920, 1080, 30.0)
+    if audio == "auto":
+        audio = {".mp3": ("mp3", 44100, 2), ".flac": ("flac", 44100, 2, 16), ".wav": ("pcm_s16le", 44100, 2, 16),
+                 ".opus": ("opus", 48000, 2), ".webm": ("opus", 48000, 2)}.get(ext, ("aac", 48000, 2))
+    streams: list[Any] = []
+    if video is not None:
+        codec, w, h, fps = video
+        streams.append(RealStreamInfo(len(streams), "video", codec, w, h, fps, None, None, None, None, None,
+                                      duration=duration, pix_fmt=video_kw.pop("pix_fmt", "yuv420p"),
+                                      sar=video_kw.pop("sar", "1:1"), profile=video_kw.pop("profile", "High"),
+                                      **video_kw))
+    if audio is not None:
+        codec, sr, ch, *rest = audio
+        streams.append(RealStreamInfo(len(streams), "audio", codec, None, None, None, sr, ch,
+                                      rest[0] if rest else None, None, None, duration=duration))
+    fmt = {".webm": "matroska,webm", ".mkv": "matroska,webm", ".mp3": "mp3", ".flac": "flac",
+           ".wav": "wav"}.get(Path(path).suffix.lower(), "mov,mp4,m4a,3gp,3g2,mj2")
+    return RealFileInfo(Path(path), duration, size, fmt, None, streams)
 
 
 class ConvertError(DownloadError):
@@ -315,6 +361,30 @@ class FakeDownloadQueue(_FakeQueue):
 class FakeConvertQueue(_FakeQueue):
     def __init__(self, max_parallel: int = 1, parent: QObject | None = None) -> None:
         super().__init__(max_parallel, parent)
+
+
+class FakeMergeQueue(_FakeQueue):
+    """``MergeQueue.add(options, infos=None)``; jobs carry a title like ``MergeJob.title``."""
+
+    def __init__(self, max_parallel: int = 1, parent: QObject | None = None) -> None:
+        super().__init__(max_parallel, parent)
+
+    def add(self, options: Any, infos: Any = None) -> str:  # type: ignore[override]
+        job_id = uuid.uuid4().hex
+        first = options.inputs[0].path if options.inputs else Path("merged")
+        job = FakeJob(job_id, options, title=options.output_name or f"{Path(first).stem} - merged")
+        job.infos = infos  # type: ignore[attr-defined]
+        self.job_map[job_id] = job
+        self.added.append(options)
+        self.added_info.append(infos)
+        self.job_added.emit(job_id, job)
+        return job_id
+
+    def retry(self, job_id: str) -> str:
+        job = self.job_map[job_id]
+        return self.add(job.options, getattr(job, "infos", None))
+
+
 
 
 # ---------------------------------------------------------------------------- hwaccel
@@ -507,6 +577,9 @@ class FakeBackend(Backend):
         }
         self.engines_missing_list: list[str] = []
         self.probed_files: list[str] = []
+        self.file_infos: dict[str, FileInfo] = {}  # file name -> what probe_file returns (merge tests)
+        self.thumb_png: bytes | None = None  # what frame_thumbnail returns (None = placeholder icon)
+        self.thumb_requests: list[tuple[str, float]] = []
         self._fake_modules = self._build_modules()
 
     def _build_modules(self) -> dict[str, Any]:
@@ -528,16 +601,34 @@ class FakeBackend(Backend):
         def crf_for_quality(preset: str, q: int) -> int:
             return round(28 - 10 * q / 100)
 
+        def probe_media(path: Path, timeout: float = 30.0) -> FileInfo:
+            if backend.probe_delay:
+                threading.Event().wait(backend.probe_delay)
+            backend.probed_files.append(str(path))
+            known = backend.file_infos.get(Path(path).name)
+            if known is not None:
+                return known
+            if Path(path).suffix.lower() == ".txt":
+                raise ConvertError("error.probe_failed", "Invalid data", name=Path(path).name)
+            return make_file_info(path)
+
         downloader = types.SimpleNamespace(DownloadOptions=DownloadOptions, DownloadQueue=FakeDownloadQueue,
                                            probe=probe, DownloadError=DownloadError)
         converter = types.SimpleNamespace(ConvertOptions=ConvertOptions, ConvertQueue=FakeConvertQueue,
-                                          probe_file=probe_file, crf_for_quality=crf_for_quality, FileInfo=FileInfo)
+                                          probe_file=probe_media, crf_for_quality=crf_for_quality, FileInfo=FileInfo)
+        from mat.core import merger as real_merger
+
+        # the real pure part (plan_merge, merged_output_path...) with a queue that runs nothing
+        merger = types.SimpleNamespace(**{n: getattr(real_merger, n) for n in dir(real_merger)
+                                          if not n.startswith("__")})
+        merger.MergeQueue = FakeMergeQueue
         def detect(*_a: Any, **_kw: Any) -> HwCaps:
             backend.hw_detections += 1
             return backend.caps
 
         hwaccel = types.SimpleNamespace(HwCaps=HwCaps, cached=lambda _s: backend.cached_caps, detect=detect)
-        return {"downloader": downloader, "converter": converter, "hwaccel": hwaccel, "updater": self.updater}
+        return {"downloader": downloader, "converter": converter, "merger": merger, "hwaccel": hwaccel,
+                "updater": self.updater}
 
     def module(self, name: str) -> Any | None:
         if name in self.missing:
@@ -552,3 +643,7 @@ class FakeBackend(Backend):
 
     def invalidate_engines(self) -> None:
         pass
+
+    def frame_thumbnail(self, path: Any, at: float = 0.0, width: int = 160, timeout: float = 15.0) -> bytes | None:
+        self.thumb_requests.append((str(path), at))
+        return self.thumb_png

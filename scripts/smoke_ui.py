@@ -38,8 +38,10 @@ def main() -> int:
     def step1() -> None:
         try:
             assert win.windowTitle() == "Download", win.windowTitle()
-            assert win.nav.count() == 4, win.nav.count()
-            win.show_page(2)
+            assert win.nav.count() == 5, win.nav.count()
+            win.show_page("merge")
+            assert win.stack.currentWidget() is win.merge_page
+            win.show_page("settings")
             i18n.translator().load("vi")
             assert win.nav.item(0).text() == tr("nav.download") == "Tải xuống", win.nav.item(0).text()
             theme.apply("dark")
@@ -47,7 +49,7 @@ def main() -> int:
             assert len(app.styleSheet()) > 1000 and "@" not in app.styleSheet().replace("@media", "")
             theme.apply("light")
             i18n.translator().load("en")
-            assert win.nav.item(3).text() == "About"
+            assert win.nav.item(2).text() == "Merge" and win.nav.item(4).text() == "About"
             print("smoke: pages=%d lang=%s theme=%s qss=%d chars" % (
                 win.stack.count(), i18n.translator().language, theme.manager().effective, len(app.styleSheet())))
         except Exception:  # noqa: BLE001 - report and exit non-zero

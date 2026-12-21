@@ -5,8 +5,10 @@ from .fake_core import (
     FakeConvertQueue,
     FakeDownloadQueue,
     FakeJob,
+    FakeMergeQueue,
     FakeUpdater,
     make_file_info,
+    make_info,
     make_media_info,
 )
 
@@ -15,7 +17,9 @@ __all__ = [
     "FakeConvertQueue",
     "FakeDownloadQueue",
     "FakeJob",
+    "FakeMergeQueue",
     "FakeUpdater",
     "make_file_info",
+    "make_info",
     "make_media_info",
 ]

@@ -191,7 +191,7 @@ def win() -> Iterator:
 @pytest.mark.parametrize("mode", ["light", "dark"])
 def test_logo_in_both_themes(win, mode: str) -> None:  # noqa: ANN001
     theme.apply(mode)
-    win.show_page(3)
+    win.show_page("about")
     QApplication.processEvents()
     for label, size in ((win.app_logo, 32), (win.about_page.logo, 96)):
         assert label.isVisible()

@@ -8,8 +8,9 @@ from PySide6.QtCore import QObject, Signal
 class UiBus(QObject):
     settings_changed = Signal(str)  # name of the Settings field that changed
     hw_caps_changed = Signal(object)  # HwCaps | None (after detection)
+    hw_detect_requested = Signal()  # another page needs the caps: the Convert page detects (once) and answers
     update_available = Signal(object)  # ReleaseInfo | None
-    navigate = Signal(str)  # "download" | "convert" | "settings" | "about"
+    navigate = Signal(str)  # a main_window.PAGE_NAMES entry: "download" | "convert" | "merge" | "settings" | "about"
     engines_changed = Signal()  # engines updated / installed
     engine_updates = Signal(object)  # list[str]: engines worth the red dot (force=False rule)
     quit_for_update = Signal()  # Setup launched: quit now, no confirmation dialog

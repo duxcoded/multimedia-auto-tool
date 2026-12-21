@@ -700,3 +700,66 @@ def test_qa_aac_bitrate_with_hw_args(tmp_path: Path) -> None:
         [str(ff.with_name("ffprobe.exe")), "-v", "error", "-select_streams", "a:0", "-show_entries",
          "stream=bit_rate", "-of", "csv=p=0", str(out)], capture_output=True, text=True, check=True)
     assert int(probe.stdout.strip()) > 170_000, probe.stdout
+
+
+# =============================================================================
+# Merge (08-merge §2.4): rotation, sample aspect ratio, colour transfer
+# =============================================================================
+
+
+def _probe_video(**extra) -> dict:
+    stream = {"index": 0, "codec_type": "video", "codec_name": "h264", "width": 1280, "height": 720,
+              "avg_frame_rate": "30/1", "pix_fmt": "yuv420p"}
+    stream.update(extra)
+    return {"format": {"duration": "3.0"}, "streams": [stream, {"index": 1, "codec_type": "audio",
+                                                                "codec_name": "aac", "sample_rate": "48000"}]}
+
+
+@pytest.mark.parametrize(
+    ("extra", "rotation"),
+    [
+        ({}, 0),
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": -90}]}, 270),
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": 90}]}, 90),
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": 180}]}, 180),
+        ({"side_data_list": [{"side_data_type": "Display Matrix", "rotation": -180}]}, 180),
+        ({"tags": {"rotate": "90"}}, 90),
+        ({"tags": {"rotate": "270"}}, 270),
+        ({"side_data_list": [{"side_data_type": "CPB"}], "tags": {"rotate": "-90"}}, 270),
+        ({"tags": {"rotate": "oops"}}, 0),
+    ],
+)
+def test_merge_rotation_parsed(extra, rotation) -> None:
+    info = cv.parse_file_info(_probe_video(**extra), IN)
+    assert info.video is not None and info.video.rotation == rotation
+    assert info.audio is not None and info.audio.rotation == 0
+
+
+@pytest.mark.parametrize(("sar", "expected"), [("1:1", "1:1"), ("0:1", "1:1"), ("4:3", "4:3"), ("N/A", ""),
+                                               (None, "")])
+def test_merge_sar_parsed(sar, expected) -> None:
+    extra = {} if sar is None else {"sample_aspect_ratio": sar}
+    info = cv.parse_file_info(_probe_video(**extra), IN)
+    assert info.video is not None and info.video.sar == expected
+
+
+def test_merge_color_transfer_parsed() -> None:
+    info = cv.parse_file_info(_probe_video(color_transfer="smpte2084", pix_fmt="yuv420p10le"), IN)
+    assert info.video is not None and info.video.color_transfer == "smpte2084"
+    assert cv.parse_file_info(_probe_video(), IN).video.color_transfer == ""  # type: ignore[union-attr]
+    audio_only = cv.parse_file_info({"format": {}, "streams": [{"index": 0, "codec_type": "audio", "codec_name": "aac",
+                                                                "sample_aspect_ratio": "1:1"}]}, IN)
+    assert audio_only.audio is not None and audio_only.audio.sar == "" and audio_only.audio.color_transfer == ""
+
+
+@needs_ffmpeg
+def test_merge_real_rotation_and_sar(tmp_path: Path) -> None:
+    ff = engines.find("ffmpeg")
+    src = tmp_path / "flat.mp4"
+    _make_clip(src, seconds=1)
+    rotated = tmp_path / "rot.mp4"
+    subprocess.run([str(ff), "-hide_banner", "-loglevel", "error", "-y", "-display_rotation", "90", "-i", str(src),
+                    "-c", "copy", str(rotated)], check=True, capture_output=True, **engines.popen_kwargs())
+    info = cv.probe_file(rotated)
+    assert info.video is not None and info.video.rotation in (90, 270) and info.video.sar == "1:1"
+    assert cv.probe_file(src).video.rotation == 0  # type: ignore[union-attr]

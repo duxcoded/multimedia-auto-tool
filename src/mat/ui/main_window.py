@@ -1,4 +1,4 @@
-"""Main window: left sidebar (Download / Convert / Settings / About) + QStackedWidget pages.
+"""Main window: left sidebar (Download / Convert / Merge / Settings / About) + QStackedWidget pages.
 
 Contract for pages:
 * Each page is a ``QWidget`` subclass exposing ``retranslate() -> None``.
@@ -45,6 +45,7 @@ from mat.ui.bus import bus
 from mat.ui.convert_page import ConvertPage
 from mat.ui.download_page import DownloadPage
 from mat.ui.logo import LogoLabel
+from mat.ui.merge_page import MergePage
 from mat.ui.settings_page import SettingsPage
 from mat.ui.workers import Task
 
@@ -60,15 +61,25 @@ HW_WARMUP_DELAY_MS = 1500  # first-run encoder detection takes ~5 s: start it in
 CLEANUP_DELAY_MS = 500  # updater leftovers: after the window is shown, before the 4 s update check
 BADGE_ROLE = Qt.ItemDataRole.UserRole + 10
 
-# (i18n key, icon resource, page class) - order defines the sidebar order
-NAV_ITEMS: tuple[tuple[str, str, type[QWidget]], ...] = (
-    ("nav.download", "icons/download.svg", DownloadPage),
-    ("nav.convert", "icons/convert.svg", ConvertPage),
-    ("nav.settings", "icons/settings.svg", SettingsPage),
-    ("nav.about", "icons/about.svg", AboutPage),
+# (page name, i18n key, icon resource, page class) - order defines the sidebar order.
+# Code addresses pages by name (page_index / page / navigate), never by a hard-coded row number.
+PAGES: tuple[tuple[str, str, str, type[QWidget]], ...] = (
+    ("download", "nav.download", "icons/download.svg", DownloadPage),
+    ("convert", "nav.convert", "icons/convert.svg", ConvertPage),
+    ("merge", "nav.merge", "icons/merge.svg", MergePage),
+    ("settings", "nav.settings", "icons/settings.svg", SettingsPage),
+    ("about", "nav.about", "icons/about.svg", AboutPage),
 )
-PAGE_NAMES = ("download", "convert", "settings", "about")
-ABOUT_INDEX = 3
+NAV_ITEMS: tuple[tuple[str, str, type[QWidget]], ...] = tuple((key, icon, cls) for _n, key, icon, cls in PAGES)
+PAGE_NAMES: tuple[str, ...] = tuple(name for name, *_ in PAGES)
+
+
+def page_index(name: str) -> int:
+    """Sidebar row / stack index of the page called *name* (``ValueError`` if unknown)."""
+    return PAGE_NAMES.index(name)
+
+
+ABOUT_INDEX = page_index("about")  # derived: stays right when pages are added
 
 
 class NavDelegate(QStyledItemDelegate):
@@ -175,27 +186,35 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
     # ---- pages -------------------------------------------------------------------
+    def page(self, name: str) -> QWidget:
+        return self._pages[page_index(name)]
+
     @property
     def download_page(self) -> DownloadPage:
-        return self._pages[0]  # type: ignore[return-value]
+        return self.page("download")  # type: ignore[return-value]
 
     @property
     def convert_page(self) -> ConvertPage:
-        return self._pages[1]  # type: ignore[return-value]
+        return self.page("convert")  # type: ignore[return-value]
+
+    @property
+    def merge_page(self) -> MergePage:
+        return self.page("merge")  # type: ignore[return-value]
 
     @property
     def settings_page(self) -> SettingsPage:
-        return self._pages[2]  # type: ignore[return-value]
+        return self.page("settings")  # type: ignore[return-value]
 
     @property
     def about_page(self) -> AboutPage:
-        return self._pages[3]  # type: ignore[return-value]
+        return self.page("about")  # type: ignore[return-value]
 
     def pages(self) -> list[QWidget]:
         return list(self._pages)
 
-    def show_page(self, index: int) -> None:
-        self.nav.setCurrentRow(index)
+    def show_page(self, index: int | str) -> None:
+        """Show a page by row number or by name ("download", "convert", "merge", "settings", "about")."""
+        self.nav.setCurrentRow(page_index(index) if isinstance(index, str) else index)
 
     def navigate(self, name: str) -> None:
         if name in PAGE_NAMES:

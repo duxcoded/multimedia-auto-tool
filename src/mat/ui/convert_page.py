@@ -106,6 +106,7 @@ class ConvertPage(QWidget):
         bus().settings_changed.connect(self._on_settings_changed)
         self._sync_sources()  # empty list: hide table, counter and Clear list
         bus().hw_caps_changed.connect(self._on_hw_caps_changed)
+        bus().hw_detect_requested.connect(self._on_hw_detect_requested)
         bus().engines_changed.connect(self._refresh_readiness)
 
     # ===================================================================== build
@@ -371,6 +372,11 @@ class ConvertPage(QWidget):
             self.output.set_path(s.convert_output_dir)
         elif field == "hw_accel":
             self.chk_hw.setChecked(s.hw_accel and self.chk_hw.isEnabled())
+        elif field == "convert_quality" and self.quality.value() != s.convert_quality:  # changed on the Merge page
+            self.quality.blockSignals(True)
+            self.quality.setValue(s.convert_quality)
+            self.quality.blockSignals(False)
+            self.quality.setToolTip(str(s.convert_quality))  # _update_quality_hint did not run
 
     def _on_tab_changed(self, _index: int) -> None:
         self._update_footer_hint()
@@ -448,6 +454,16 @@ class ConvertPage(QWidget):
         self._hw_state = "done"
         log.info("hw detection failed: %s %s", key, raw[:300])
         self._apply_hw()
+        bus().hw_caps_changed.emit(None)  # pages waiting on hw_detect_requested stop waiting
+
+    @Slot()
+    def _on_hw_detect_requested(self) -> None:
+        """The Merge page needs the caps. One detection for the whole app: start it if nobody did, else
+        answer with what we have (a running detection answers when it ends)."""
+        if self._hw_state == "idle":
+            self.detect_hw(force=False)
+        elif self._hw_state in ("done", "unavailable"):
+            bus().hw_caps_changed.emit(self._caps)
 
     @Slot(object)
     def _on_hw_caps_changed(self, caps: Any) -> None:
@@ -558,6 +574,7 @@ class ConvertPage(QWidget):
         if hasattr(cfg, QUALITY_FIELD) and getattr(cfg, QUALITY_FIELD) != value:
             setattr(cfg, QUALITY_FIELD, int(value))
             settings.save_current()
+            bus().settings_changed.emit(QUALITY_FIELD)  # the Merge page shares the slider value
 
     def _validate_trim(self) -> bool:
         ok = True

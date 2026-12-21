@@ -7,7 +7,7 @@ import pytest
 from mat.core import i18n
 
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
-PREFIXES = ("app.", "nav.", "common.", "download.", "convert.", "settings.", "about.", "update.", "error.")
+PREFIXES = ("app.", "nav.", "common.", "download.", "convert.", "merge.", "settings.", "about.", "update.", "error.")
 
 
 def _load(resources: Path, lang: str) -> dict[str, str]:

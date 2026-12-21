@@ -204,17 +204,17 @@ QComboBox QAbstractItemView {
 }
 QComboBox QAbstractItemView::item { min-height: 24px; padding: 2px 6px; }
 QComboBox QAbstractItemView::item:disabled { color: @fg_disabled; }
-QSpinBox { padding-right: 22px; }
+QSpinBox, QDoubleSpinBox { padding-right: 22px; }
 QSpinBox::up-button, QSpinBox::down-button,
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
     width: 20px;
     border: none;
     background: transparent;
 }
-QSpinBox::up-button { subcontrol-position: top right; }
-QSpinBox::down-button { subcontrol-position: bottom right; }
-QSpinBox::up-arrow { image: @arrow_up; width: 10px; height: 10px; }
-QSpinBox::down-arrow { image: @arrow_down; width: 10px; height: 10px; }
+QSpinBox::up-button, QDoubleSpinBox::up-button { subcontrol-position: top right; }
+QSpinBox::down-button, QDoubleSpinBox::down-button { subcontrol-position: bottom right; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: @arrow_up; width: 10px; height: 10px; }
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: @arrow_down; width: 10px; height: 10px; }
 
 QCheckBox, QRadioButton {
     spacing: 8px;
@@ -520,3 +520,36 @@ QPlainTextEdit#logView {
     font-family: "Cascadia Mono", "Consolas", monospace;
     font-size: 9pt;
 }
+
+/* ---- merge page: file slots, sortable list rows -------------------------------- */
+QFrame#mediaSlot {
+    background: @row_bg;
+    border: 1px dashed @border_strong;
+    border-radius: 10px;
+}
+QFrame#mediaSlot[filled="true"] { border: 1px solid @card_border; }
+QFrame#mediaSlot[active="true"] { border: 2px dashed @accent; background: @accent_soft; }
+QFrame#mediaSlot[error="true"] { border: 1px solid @danger_border; }
+QLabel#slotRole { color: @fg_muted; font-size: 8.5pt; font-weight: 600; }
+QFrame#mediaRow {
+    background: @row_bg;
+    border: 1px solid @card_border;
+    border-radius: 10px;
+}
+QFrame#mediaRow:focus { border-color: @accent; }
+QFrame#mediaRow[error="true"] { border-color: @danger_border; background: @danger_bg; }
+QLabel#rowIndex { color: @fg_muted; font-weight: 600; font-size: 9pt; }
+QLabel#rowName { font-weight: 600; }
+QLabel#rowName[empty="true"] { font-weight: normal; color: @fg; }
+QLabel#rowLength { color: @fg_muted; font-size: 9pt; }
+QLabel#rowMeta { color: @fg_muted; font-size: 9pt; }
+QLabel#rowMeta[status="error"] { color: @danger; }
+QLabel#rowTrimLabel { color: @fg_muted; font-size: 9pt; }
+QLineEdit#trimEdit { padding: 3px 6px; }
+QFrame#dropIndicator { background: @accent; border: none; border-radius: 1px; }
+QLabel#mergeError { color: @danger; }
+QLabel#mergeError[soft="true"] { color: @fg_muted; }
+QLabel#pathLabel { color: @fg_muted; }
+QLabel#pathLabel[status="success"] { color: @success; }
+QLabel#sliderValue, QLabel#extLabel { color: @fg_muted; }
+QLabel#hintLabel[status="warning"] { color: @warning_fg; }

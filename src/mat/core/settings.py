@@ -67,6 +67,29 @@ class Settings:
     last_audio_preset: str = "mp3_320"
     convert_quality: int = 50  # Convert quality slider 0..100 (= converter.DEFAULT_QUALITY -> preset default CRF)
 
+    # merge page (output folder, quality and HW encoders are shared with the convert page)
+    merge_mode: str = "music"  # music | join_video | join_audio | mux
+    merge_music_mix: bool = True  # True: mix with the video's sound, False: replace it
+    merge_orig_volume: int = 100  # percent 0..200
+    merge_music_volume: int = 40  # percent 0..200
+    merge_music_length: str = "video"  # video | music | shorter
+    merge_music_loop: bool = True
+    merge_fade_out: int = 2  # seconds 0..10, 0 = off
+    merge_fade_in: int = 0  # seconds 0..10, 0 = off
+    merge_transition: str = "none"  # none | fade | fadeblack | slideleft
+    merge_transition_ms: int = 1000  # 500..2000
+    merge_frame: str = "first"  # first | largest | 2160 | 1080 | 720
+    merge_fps: str = "first"  # first | 24 | 30 | 60
+    merge_video_format: str = "mp4_h264"  # mp4_h264 | mp4_h265 | mkv | keep
+    merge_crossfade: int = 0  # seconds 0..10, 0 = butt joint
+    merge_gap: int = 0  # seconds 0..10
+    merge_loudnorm: bool = False
+    merge_audio_format: str = "auto"  # auto | keep | mp3_320 | aac_256 | flac | wav | alac | opus_160 | vorbis
+    merge_sample_rate: str = "keep"  # keep | 44100 | 48000 | 96000 | 192000
+    merge_bit_depth: str = "keep"  # keep | 16 | 24 | 32
+    merge_mux_length: str = "video"  # video | shorter
+    merge_share_mp4: bool = False
+
     # window
     window_geometry: str = ""  # base64(QMainWindow.saveGeometry())
     window_maximized: bool = False
@@ -109,6 +132,40 @@ class Settings:
         self.convert_quality = max(0, min(100, self.convert_quality))
         if not self.filename_template.strip():
             self.filename_template = DEFAULT_FILENAME_TEMPLATE
+        self._validate_merge()
+
+    def _validate_merge(self) -> None:
+        """Out-of-range numbers are clamped, unknown choices fall back to the default."""
+        defaults = Settings.__dataclass_fields__
+        for name, allowed in _MERGE_CHOICES.items():
+            if getattr(self, name) not in allowed:
+                log.warning("settings: unknown %s %r, using default", name, getattr(self, name))
+                setattr(self, name, defaults[name].default)
+        for name, (lo, hi) in _MERGE_RANGES.items():
+            setattr(self, name, max(lo, min(hi, getattr(self, name))))
+
+
+_MERGE_CHOICES: dict[str, tuple[str, ...]] = {
+    "merge_mode": ("music", "join_video", "join_audio", "mux"),
+    "merge_music_length": ("video", "music", "shorter"),
+    "merge_transition": ("none", "fade", "fadeblack", "slideleft"),
+    "merge_frame": ("first", "largest", "2160", "1080", "720"),
+    "merge_fps": ("first", "24", "30", "60"),
+    "merge_video_format": ("mp4_h264", "mp4_h265", "mkv", "keep"),
+    "merge_audio_format": ("auto", "keep", "mp3_320", "aac_256", "flac", "wav", "alac", "opus_160", "vorbis"),
+    "merge_sample_rate": ("keep", "44100", "48000", "96000", "192000"),
+    "merge_bit_depth": ("keep", "16", "24", "32"),
+    "merge_mux_length": ("video", "shorter"),
+}
+_MERGE_RANGES: dict[str, tuple[int, int]] = {
+    "merge_orig_volume": (0, 200),
+    "merge_music_volume": (0, 200),
+    "merge_fade_out": (0, 10),
+    "merge_fade_in": (0, 10),
+    "merge_transition_ms": (500, 2000),
+    "merge_crossfade": (0, 10),
+    "merge_gap": (0, 10),
+}
 
 
 def _type_ok(value: Any, default: Any) -> bool:

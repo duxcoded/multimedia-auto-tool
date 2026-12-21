@@ -26,6 +26,10 @@ done), plus ``v103-min-option-on-*`` and ``v103-audio-mode-*`` at 1000x680 (Ligh
 ``--v104`` (same rules, Light/Dark x EN/VI) saves the new name and logo: ``v104-main-*`` and ``v104-about-*``.
 Set ``QT_SCALE_FACTOR`` to see another display scaling, and ``--tag`` to keep the files apart.
 
+``--merge`` (same rules, Light/Dark x EN/VI) saves the Merge page: ``merge-<mode>-*`` (files added) and
+``merge-<mode>-options-*`` (scrolled to the options) for the 4 modes, ``merge-queue-*`` (running / done / failed
+jobs), ``merge-error-*`` (invalid trim), plus ``merge-min-<mode>-*`` at 1000x680 (Light, VI and EN).
+
 ``--hidden`` renders with the native fonts without showing the window on the screen.
 
 README pictures (``docs/screenshots``): run with ``--size 1120x680 --hidden``, then copy ``t3-download-<theme>-<lang>.png`` and
@@ -53,13 +57,13 @@ sys.path.insert(0, str(ROOT / "tests"))
 from PySide6.QtCore import QEventLoop, QPointF, QRectF, Qt, QTimer, QUrl  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath  # noqa: E402
 
-from fakes import FakeBackend, make_media_info  # noqa: E402
+from fakes import FakeBackend, make_info, make_media_info  # noqa: E402
 from mat import app as mat_app  # noqa: E402
 from mat.core import i18n, settings, theme  # noqa: E402
 from mat.ui.backend import Backend, set_backend  # noqa: E402
 
 COMBOS = (("light", "en"), ("dark", "vi"))
-PAGES = ("download", "convert", "settings", "about")
+PAGES = ("download", "convert", "merge", "settings", "about")
 NEUTRAL_OUTPUT_DIR = r"D:\Videos\Multimedia Auto Tool"  # no user name in the shots
 V102_COMBOS = (("light", "en"), ("light", "vi"), ("dark", "en"), ("dark", "vi"))
 THREADS_POST = "https://www.threads.com/@creators/post/DWO52_igL3r"
@@ -235,7 +239,7 @@ def shoot_v102(win, fake, out: Path, thumb_url: str) -> None:  # noqa: ANN001
         clear_toasts(win)
         grab(win, out, f"v102-download-login-hint-{tag}.png")
         dp.url_edit.setPlainText("")
-        win.show_page(3)
+        win.show_page("about")
         pump(300)
         scroll_to(ab, ab.platforms_card)
         clear_toasts(win)
@@ -304,11 +308,117 @@ def shoot_v104(win, out: Path, suffix: str) -> None:  # noqa: ANN001
     """1.0.4: the new name and logo in the sidebar and on the About page."""
     for theme_name, lang in V102_COMBOS:
         apply(theme_name, lang)
-        for index, page in ((0, "main"), (3, "about")):
+        for index, page in ((0, "main"), ("about", "about")):
             win.show_page(index)
             pump(400)
             clear_toasts(win)
             grab(win, out, f"v104-{page}-{theme_name}-{lang}{suffix}.png")
+
+
+MERGE_DIR = Path(r"D:\Videos\Holiday 2026")
+MERGE_FILES = {
+    "join_video": (("Beach day 4K.mp4", dict(duration=95.4, video=("h264", 3840, 2160, 30.0))),
+                   ("Sunset timelapse.mp4", dict(duration=42.0, video=("h264", 3840, 2160, 30.0))),
+                   ("Drone flight over the bay with a very long file name (final edit).mov",
+                    dict(duration=31.5, video=("hevc", 1920, 1080, 60.0)))),
+    "music": (("Beach day 4K.mp4", dict(duration=95.4, video=("h264", 3840, 2160, 30.0))),
+              ("Summer vibes.mp3", dict(duration=185.2))),
+    "join_audio": (("01 - Intro.flac", dict(duration=64.0, audio=("flac", 96000, 2, 24))),
+                   ("02 - Morning light.flac", dict(duration=241.7, audio=("flac", 96000, 2, 24))),
+                   ("03 - Rain on the window.mp3", dict(duration=198.3))),
+    "mux": (("Concert (picture only).webm", dict(duration=300.0, video=("vp9", 2560, 1440, 30.0), audio=None)),
+            ("Concert (sound).m4a", dict(duration=301.2, audio=("aac", 48000, 2)))),
+}
+
+
+def merge_thumb_png(src: Path) -> bytes:
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+
+    img = QImage(str(src)).scaledToWidth(160, Qt.TransformationMode.SmoothTransformation)
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(data.data())
+
+
+def fill_merge(page, fake, mode: str) -> None:  # noqa: ANN001
+    page.set_mode(mode)
+    page.clear_inputs()
+    files = []
+    for name, kw in MERGE_FILES[mode]:
+        path = MERGE_DIR / name
+        fake.file_infos[name] = make_info(path, **kw)
+        files.append(str(path))
+    page.add_paths(files)
+    for _ in range(40):
+        pump(100)
+        if not page.probing:
+            break
+
+
+def shoot_merge(win, fake, out: Path, thumb: Path) -> None:  # noqa: ANN001
+    """1.1.0: the Merge page, 4 modes, queue, an error, and the minimum window size."""
+    fake.thumb_png = merge_thumb_png(thumb)
+    win.show_page("merge")
+    page = win.merge_page
+    for theme_name, lang in V102_COMBOS:
+        apply(theme_name, lang)
+        for mode in ("music", "join_video", "join_audio", "mux"):
+            fill_merge(page, fake, mode)
+            if mode == "join_video":
+                page.list_rows()[1].trim_start.setText("0:05")
+                page.list_rows()[1].trim_end.setText("0:35.5")
+                page.list_rows()[1].trim_changed.emit(page.list_rows()[1])
+            scroll_to(page)
+            clear_toasts(win)
+            grab(win, out, f"merge-{mode}-{theme_name}-{lang}.png")
+            scroll_to(page, page.options_card)
+            grab(win, out, f"merge-{mode}-options-{theme_name}-{lang}.png")
+        # an invalid trim blocks the Merge button
+        fill_merge(page, fake, "join_video")
+        row = page.list_rows()[0]
+        row.trim_start.setText("1:40")
+        row.trim_changed.emit(row)
+        pump(200)
+        scroll_to(page, page.output_card)
+        clear_toasts(win)
+        grab(win, out, f"merge-error-{theme_name}-{lang}.png")
+        # queue: running, done, failed
+        q = page._queue  # noqa: SLF001
+        for mode in ("join_video", "music", "join_audio"):
+            fill_merge(page, fake, mode)
+            page.merge()
+            for _ in range(40):
+                pump(100)
+                if not page.probing:
+                    break
+        ids = list(q.job_map)[-3:]
+        q.start(ids[0])
+        q.emit_progress(ids[0], 46.0, "2.4x", "0:42")
+        q.start(ids[1])
+        q.finish(ids[1], str(Path(NEUTRAL_OUTPUT_DIR) / "Beach day 4K - merged.mp4"))
+        q.start(ids[2])
+        q.fail(ids[2], "error.disk_full", "No space left on device")
+        pump(300)
+        clear_toasts(win)
+        scroll_to(page, page.queue_panel)
+        grab(win, out, f"merge-queue-{theme_name}-{lang}.png")
+        for job_id in ids:
+            q.cancel(job_id)
+            page._on_remove(job_id)  # noqa: SLF001
+    win.resize(1000, 680)
+    for lang in ("vi", "en"):
+        apply("light", lang)
+        for mode in ("music", "join_video", "join_audio", "mux"):
+            fill_merge(page, fake, mode)
+            scroll_to(page)
+            clear_toasts(win)
+            grab(win, out, f"merge-min-{mode}-{lang}.png")
+            scroll_to(page, page.options_card)
+            grab(win, out, f"merge-min-{mode}-options-{lang}.png")
+            scroll_to(page, page.output_card)
+            grab(win, out, f"merge-min-{mode}-output-{lang}.png")
 
 
 def main() -> int:
@@ -319,10 +429,11 @@ def main() -> int:
     ap.add_argument("--v102", action="store_true", help="only the 1.0.2 platform shots (implies --fake-core)")
     ap.add_argument("--v103", action="store_true", help="only the 1.0.3 H.264 option shots (implies --fake-core)")
     ap.add_argument("--v104", action="store_true", help="only the 1.0.4 name and logo shots (implies --fake-core)")
+    ap.add_argument("--merge", action="store_true", help="only the 1.1.0 Merge page shots (implies --fake-core)")
     ap.add_argument("--tag", default="", help="suffix of the --v104 file names, e.g. 125")
     ap.add_argument("--hidden", action="store_true", help="do not show the window on the screen")
     args = ap.parse_args()
-    if args.v102 or args.v103 or args.v104:
+    if args.v102 or args.v103 or args.v104 or args.merge:
         args.fake_core = True
         if args.out == ap.get_default("out"):
             args.out = str(ROOT / "project-docs" / "qa-screens")
@@ -355,6 +466,8 @@ def main() -> int:
 
     Path.mkdir = _mkdir  # type: ignore[method-assign]
     cfg.output_dir = display_dir
+    if args.merge:
+        cfg.convert_output_dir = display_dir
     cfg.download_playlist = False
 
     thumb_url = make_thumbnail(_tmp / "thumb.png")
@@ -381,6 +494,12 @@ def main() -> int:
         win.close()
         app.quit()
         return 0
+    if args.merge:
+        shoot_merge(win, fake, out, _tmp / "thumb.png")
+        win._quit_confirmed = True  # noqa: SLF001 - fake jobs are "running"; skip the quit dialog
+        win.close()
+        app.quit()
+        return 0
     if args.v103:
         shoot_v103(win, fake, out, thumb_url)
         win._quit_confirmed = True  # noqa: SLF001 - fake jobs are "running"; skip the quit dialog
@@ -392,7 +511,7 @@ def main() -> int:
         apply(theme_name, lang)
         fake.updater.release = None if lang == "en" else fake.updater.sample_release("1.1.0")
         for i, page in enumerate(PAGES):
-            win.show_page(i)
+            win.show_page(page)
             if page == "about":
                 win.about_page.check_app()
                 win.about_page.check_engines()
@@ -451,7 +570,7 @@ def main() -> int:
             f.write_bytes(bytes(1))
     for theme_name, lang in COMBOS:
         apply(theme_name, lang)
-        win.show_page(1)
+        win.show_page("convert")
         cp = win.convert_page
         if not cp._order:  # noqa: SLF001
             cp.add_paths([str(f) for f in files])
@@ -475,7 +594,7 @@ def main() -> int:
 
     # ---- convert queue: FLAC job running (encoder shown), one done, one queued
     apply("light", "en")
-    win.show_page(1)
+    win.show_page("convert")
     cp = win.convert_page
     cq = cp._queue  # noqa: SLF001
     if not cq.job_map:
@@ -499,7 +618,7 @@ def main() -> int:
     win.showNormal()
     win.resize(1000, 680)
     for i, page in enumerate(PAGES):
-        win.show_page(i)
+        win.show_page(page)
         clear_toasts(win)
         grab(win, out, f"t3-min-{page}-vi.png")
 
@@ -533,7 +652,7 @@ def main() -> int:
     grab(win, out, "t3-qa-toasts-queue-vi.png")
     clear_toasts(win)
 
-    win.show_page(1)
+    win.show_page("convert")
     cp = win.convert_page
     cq = cp._queue  # noqa: SLF001
     cp._convert()  # noqa: SLF001
@@ -548,7 +667,7 @@ def main() -> int:
     grab(win, out, "t3-qa-convert-cancelled-vi.png")
     scroll_to(cp)
 
-    win.show_page(3)
+    win.show_page("about")
     ab = win.about_page
     fake.updater.release = None
     fake.updater.fail_check = "update.rate_limited"

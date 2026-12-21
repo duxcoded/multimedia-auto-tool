@@ -55,6 +55,31 @@ FFMPEG_FAILED = "error.ffmpeg_failed"
 HW_ENCODER_FAILED = "error.hw_encoder_failed"
 H264_FAILED = "error.h264_failed"  # {name}; downloaded, but not converted to H.264
 
+# ---- merge page (mat.core.merger): MergePlan.errors and MergeJob failures
+MERGE_TOO_FEW = "error.merge_too_few"  # {min}
+MERGE_TOO_MANY = "error.merge_too_many"  # {max}
+MERGE_NEED_VIDEO = "error.merge_need_video"  # {name}
+MERGE_NEED_AUDIO = "error.merge_need_audio"  # {name}
+MERGE_TRIM_ORDER = "error.merge_trim_order"  # {name}
+MERGE_TRIM_RANGE = "error.merge_trim_range"  # {name}
+MERGE_SEGMENT_SHORT = "error.merge_segment_short"  # {name}
+MERGE_SEGMENT_VS_TRANSITION = "error.merge_segment_vs_transition"  # {name}
+MERGE_MUSIC_START = "error.merge_music_start"  # {name}
+MERGE_MUSIC_AT = "error.merge_music_at"
+MERGE_OFFSET = "error.merge_offset"
+MERGE_SHARE_MP4_VIDEO = "error.merge_share_mp4_video"  # {codec}
+MERGE_TOO_HEAVY = "error.merge_too_heavy"  # {max}
+MERGE_COMMAND_TOO_LONG = "error.merge_command_too_long"
+MERGE_BAD_NAME = "error.merge_bad_name"
+
+MERGE_KEYS: frozenset[str] = frozenset(
+    {
+        MERGE_TOO_FEW, MERGE_TOO_MANY, MERGE_NEED_VIDEO, MERGE_NEED_AUDIO, MERGE_TRIM_ORDER, MERGE_TRIM_RANGE,
+        MERGE_SEGMENT_SHORT, MERGE_SEGMENT_VS_TRANSITION, MERGE_MUSIC_START, MERGE_MUSIC_AT, MERGE_OFFSET,
+        MERGE_SHARE_MP4_VIDEO, MERGE_TOO_HEAVY, MERGE_COMMAND_TOO_LONG, MERGE_BAD_NAME,
+    }
+)
+
 ALL_KEYS: frozenset[str] = frozenset(
     {
         GENERIC, NETWORK, CERTIFICATE, TIMEOUT, CANCELLED, ENGINE_MISSING, ENGINE_OUTDATED, BOT_CHECK, LOGIN_REQUIRED,
@@ -63,7 +88,7 @@ ALL_KEYS: frozenset[str] = frozenset(
         AGE_RESTRICTED, RATE_LIMITED, DISK_FULL, OUTPUT_DIR, INVALID_URL, FILE_NOT_FOUND, PROBE_FAILED,
         FFMPEG_FAILED, HW_ENCODER_FAILED, H264_FAILED,
     }
-)
+) | MERGE_KEYS
 
 
 class MatError(RuntimeError):
