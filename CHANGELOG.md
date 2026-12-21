@@ -5,6 +5,35 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-22
+
+> Thêm trang **Ghép** với 4 chế độ: chèn nhạc vào video, nối nhiều video, nối nhiều bài nhạc, ghép hình của tệp này với tiếng của tệp kia. Có thanh âm lượng, chọn đoạn nhạc, lặp/cắt/mờ dần nhạc theo độ dài video, cắt đầu/cuối từng clip, hiệu ứng chuyển cảnh và mờ chồng giữa các bài. Khi được, ứng dụng ghép nhanh mà không nén lại; khi phải nén lại thì nói rõ lý do. Tệp gốc không bao giờ bị sửa hay xoá.
+
+### Added
+
+- New **Merge** page, after Convert in the sidebar, with four modes:
+  - **Add music**: one video and one song (or a video whose sound you want to use). Mix the music with the video's own sound or replace it, with separate volume sliders (0–200 %; music volume starts at 40 % so speech stays clear). Choose where the song starts (to skip an intro) and when the music comes in. The output length follows the video, the music or the shorter file: music that is too short loops (can be turned off), music that is too long is cut, and the music fades out over the last 2 s by default (fade in and fade out, 1–10 s). The picture is copied as it is; it is only re-encoded when "Follow the music" has to hold the last frame of a shorter video. A limiter keeps loud mixes from clipping.
+  - **Join videos**: 2 to 50 clips in the order of the list. Reorder by dragging, with the arrow buttons or with Alt+Up / Alt+Down, and trim the start and end of each clip (From / To). Transitions: Fade, Fade through black or Slide, 0.5–2 s. Clips of different sizes, frame rates and orientations fit one frame size (same as the first clip, largest in the list, 2160p, 1080p or 720p) with black bars where needed; clips without sound get silence, so the sound stays in sync. Output as MP4 H.264, MP4 H.265 or MKV, with the same quality slider and hardware acceleration as Convert.
+  - **Join audio**: 2 to 100 songs (or the sound of videos), with per-song trim, a crossfade (1–10 s) or a silence (0–10 s) between songs, and optional loudness leveling. Output as MP3, AAC, FLAC, WAV, ALAC, Opus or OGG Vorbis, up to Hi-Res sample rates and bit depths; "Automatic" picks FLAC when every song is lossless and MP3 320 kbps otherwise.
+  - **Video + audio**: the picture of one file with the sound of another, e.g. a video and an audio track downloaded separately. Both are copied without re-encoding, so even a 1 GB file takes seconds. Shift the sound by up to ±10 s (step 0.05 s) to fix lip sync. "Easy to share MP4" saves an MP4 and only re-encodes the sound to AAC when MP4 cannot hold it.
+- **Fast path without re-encoding**: when the files match (same formats, no trim, no transition…), the page says "Fast join, no re-encoding" and the files are joined as they are, with no quality loss. Otherwise it says why re-encoding is needed, for example "the frame sizes differ" or "a transition is used".
+- The page shows the output length (trims and transitions included), checks every file and option before you start, and explains what to fix, such as a file without a picture, a trim past the end of a file or a clip too short for the transition.
+- Merges run in their own queue with progress, speed and time left, and can be cancelled. Merged files are saved next to the first file (or in the Convert output folder) as `<first file> - merged`, and never overwrite anything.
+- Source files are never modified or deleted. The result is written to a temporary file and renamed only when the merge succeeds; a cancelled or failed merge removes its unfinished file and temporary files.
+- The page remembers its mode and options between sessions; the list of files is not saved.
+
+### Changed
+
+- The quality slider, hardware acceleration and output folder are shared by the Convert and Merge pages.
+- Quitting the app or installing an update while merges are running asks first, as it already did for downloads and conversions.
+
+### Known issues
+
+- Re-encoding many high-resolution clips needs a lot of memory, so the app limits the number of clips for large frame sizes and says how many fit: at 2160p, up to 25 clips without transitions or 12 with transitions; 4K clips joined into 1080p, up to 34 without transitions or 25 with transitions. 1080p clips can use the full 50.
+- HDR and 10-bit clips become 8-bit SDR when re-encoded, without proper tone mapping, so colors may look washed out. The page warns before you start.
+- With "Easy to share MP4", a VP9 picture is copied into the MP4 as it is; such files may not play on iPhone.
+- In Add music, when the output is MP4 or WebM (AAC or Opus sound), the sound above about 18 kHz is filtered out so loud mixes never clip after encoding; this is barely audible and the overall level is about 0.3 dB lower. MKV output with FLAC sound is not filtered.
+
 ## [1.0.4] - 2026-12-20
 
 > Ứng dụng có tên mới là "Download" (tên cũ: Multimedia Auto Tool) và logo mới. Cài đặt, tệp đã tải và cách cập nhật giữ nguyên.

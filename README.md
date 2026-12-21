@@ -2,7 +2,7 @@
 
 Tên cũ / formerly: **Multimedia Auto Tool**
 
-[![Version](https://img.shields.io/badge/version-1.0.4-2563eb)](https://github.com/duxcoded/multimedia-auto-tool/releases/latest)
+[![Version](https://img.shields.io/badge/version-1.1.0-2563eb)](https://github.com/duxcoded/multimedia-auto-tool/releases/latest)
 [![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4)](#cai-dat)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -14,7 +14,7 @@ Tên cũ / formerly: **Multimedia Auto Tool**
 
 ## Tiếng Việt
 
-Download là ứng dụng Windows giúp bạn tải video và nhạc từ YouTube, Facebook, TikTok cùng hơn 1000 trang khác, rồi chuyển sang định dạng bạn cần (kể cả 4K, âm thanh không suy hao, Hi-Res) chỉ với vài cú bấm.
+Download là ứng dụng Windows giúp bạn tải video và nhạc từ YouTube, Facebook, TikTok cùng hơn 1000 trang khác, rồi chuyển sang định dạng bạn cần (kể cả 4K, âm thanh không suy hao, Hi-Res) hoặc ghép video, nhạc lại với nhau, chỉ với vài cú bấm.
 
 ![Trang Tải xuống, giao diện Tối, tiếng Việt](docs/screenshots/download-dark-vi.png)
 
@@ -30,6 +30,7 @@ Download là ứng dụng Windows giúp bạn tải video và nhạc từ YouTub
 - **Hàng đợi** tải và chuyển đổi chạy song song, có tiến độ, tốc độ, thời gian còn lại; nút Huỷ, Thử lại, Mở thư mục.
 - **Chuyển đổi video**: H.264, H.265, VP9, AV1, GIF, đổi độ phân giải tới 4K, cắt đoạn.
 - **Chuyển đổi âm thanh**: MP3, AAC, FLAC không suy hao, WAV 16/24/32-bit, ALAC, Opus, OGG; Hi-Res 96/192 kHz.
+- **Ghép video, nhạc**: chèn nhạc vào video, nối nhiều video hoặc nhiều bài nhạc, ghép hình của tệp này với tiếng của tệp kia. Có thanh âm lượng, chọn đoạn nhạc, cắt đầu/cuối từng clip, hiệu ứng chuyển cảnh; ghép nhanh không nén lại khi các tệp khớp nhau. Tệp gốc không bao giờ bị sửa hay xoá ([hướng dẫn](#ghep)).
 - **Tăng tốc phần cứng** bằng GPU NVIDIA (NVENC), Intel (Quick Sync) hoặc AMD (AMF), tự dò và tự quay về CPU nếu GPU lỗi.
 - **Cập nhật bằng một nút**: cả ứng dụng lẫn các thành phần xử lý (yt-dlp, ffmpeg, deno).
 - **Giao diện Việt / Anh** đổi ngay không cần khởi động lại; **Sáng / Tối / Tự động** theo Windows.
@@ -71,6 +72,19 @@ Tần số mẫu chọn được: Giữ nguyên, 44.1, 48, 96, 192 kHz (tuỳ đ
 
 ![Trang Chuyển đổi với định dạng xuất FLAC 24-bit 96 kHz](docs/screenshots/convert-hires-dark-vi.png)
 
+**Các chế độ ghép** (trang **Ghép**)
+
+| Chế độ | Đầu vào → đầu ra | Tuỳ chọn chính |
+|---|---|---|
+| Chèn nhạc | 1 video + 1 bài nhạc → 1 video | Trộn với tiếng gốc hoặc thay hẳn tiếng gốc · âm lượng tiếng gốc và nhạc 0–200 % · nhạc bắt đầu từ (bỏ đoạn mở đầu), nhạc vào tại · độ dài theo video / theo nhạc / theo tệp ngắn hơn · lặp nhạc · hiện dần, mờ dần 1–10 giây |
+| Nối video | 2–50 clip → 1 video | Đổi thứ tự, cắt đầu/cuối từng clip · chuyển cảnh Mờ dần / Mờ qua màu đen / Trượt (0,5–2 giây) · khung hình, tốc độ khung hình · MP4 H.264, MP4 H.265, MKV |
+| Nối nhạc | 2–100 bài → 1 tệp âm thanh | Cắt từng bài · nối liền, mờ chồng 1–10 giây hoặc chèn khoảng lặng · cân bằng âm lượng · MP3, AAC, FLAC, WAV, ALAC, Opus, OGG, tới Hi-Res |
+| Ghép hình + tiếng | 1 tệp lấy hình + 1 tệp lấy tiếng → 1 video | Chép nguyên, không nén lại · lệch tiếng ±10 giây · MP4 dễ chia sẻ |
+
+Khi các tệp khớp nhau (cùng chuẩn nén, không cắt, không chuyển cảnh…), ứng dụng **nối nhanh, không nén lại**: xong trong vài giây và giữ nguyên chất lượng. Nếu phải nén lại, trang Ghép nói rõ lý do (vd. "khác kích thước khung hình", "có hiệu ứng chuyển cảnh") và dùng chung thanh chất lượng, tăng tốc phần cứng với trang Chuyển đổi. Nhạc chèn vào video không làm nén lại hình, trừ khi phải kéo dài video theo nhạc.
+
+![Trang Ghép, chế độ Nối video với ba clip có cắt đoạn](docs/screenshots/merge-join-video-dark-vi.png)
+
 <a id="nen-tang-ho-tro"></a>
 
 ### Nền tảng hỗ trợ
@@ -99,21 +113,21 @@ YouTube · Facebook · Instagram · Threads · TikTok · X (Twitter) · Reddit �
 
 #### Bản cài đặt (khuyên dùng)
 
-1. Mở [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) (Releases) và tải `Multimedia-Auto-Tool-Setup-1.0.4.exe`.
+1. Mở [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) (Releases) và tải `Multimedia-Auto-Tool-Setup-1.1.0.exe`.
 2. Chạy tệp vừa tải. **Không cần quyền quản trị (admin)**: ứng dụng được cài cho riêng tài khoản của bạn vào `%LOCALAPPDATA%\Programs\Multimedia Auto Tool`. Trình cài đặt có tiếng Việt và cho chọn tạo lối tắt ngoài màn hình Desktop.
 3. Nếu Windows hiện **"Windows protected your PC"** (Windows đã bảo vệ PC của bạn): bấm **More info** (Thông tin thêm) → **Run anyway** (Vẫn chạy).
 
 Trình cài đặt chép các thành phần xử lý thẳng vào `%LOCALAPPDATA%\MultimediaAutoTool\bin` (chỉ một bản trên máy) và không bao giờ ghi đè bản mới hơn mà bạn đã cập nhật trong ứng dụng.
 
-> **Vì sao có cảnh báo SmartScreen?** Bản 1.0.4 chưa được ký số (code signing), nên Windows chưa "nhận ra" nhà phát hành. Phần mềm diệt virus cũng có thể quét lâu hơn bình thường ở lần chạy đầu. Nếu muốn chắc tệp không bị sửa, so mã SHA-256 với tệp `.sha256` đi kèm trên trang phát hành:
+> **Vì sao có cảnh báo SmartScreen?** Bản 1.1.0 chưa được ký số (code signing), nên Windows chưa "nhận ra" nhà phát hành. Phần mềm diệt virus cũng có thể quét lâu hơn bình thường ở lần chạy đầu. Nếu muốn chắc tệp không bị sửa, so mã SHA-256 với tệp `.sha256` đi kèm trên trang phát hành:
 >
 > ```powershell
-> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.0.4.exe -Algorithm SHA256
+> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.1.0.exe -Algorithm SHA256
 > ```
 
 #### Bản portable (không cần cài)
 
-1. Tải `Multimedia-Auto-Tool-1.0.4-portable.zip` từ [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
+1. Tải `Multimedia-Auto-Tool-1.1.0-portable.zip` từ [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
 2. Giải nén ra bất kỳ đâu, mở thư mục `Multimedia Auto Tool` và chạy `MultimediaAutoTool.exe`.
 
 Các thành phần xử lý nằm sẵn trong thư mục `engines\` cạnh tệp exe và được dùng tại chỗ. Lưu ý:
@@ -159,6 +173,20 @@ Một số nội dung chỉ xem được khi đã đăng nhập (Reel Facebook t
 2. Ở **Đầu ra**, chọn thẻ **Video** hoặc **Âm thanh**, rồi chọn **Định dạng xuất** và các tuỳ chọn (độ phân giải, tần số mẫu, độ sâu bit…).
 3. Bấm **Chuyển đổi**. Mặc định tệp mới nằm cùng thư mục với tệp gốc và không bao giờ ghi đè: nếu trùng tên, ứng dụng tự thêm ` (1)`, ` (2)`.
 
+<a id="ghep"></a>
+
+#### Ghép video, nhạc
+
+1. Mở trang **Ghép** và chọn chế độ ở đầu trang: **Chèn nhạc**, **Nối video**, **Nối nhạc** hoặc **Ghép hình + tiếng**.
+2. Thêm tệp: kéo thả vào trang, hoặc bấm **Chọn tệp...** (Chèn nhạc, Ghép hình + tiếng) hay **Thêm tệp** / **Thêm thư mục** (Nối video, Nối nhạc). Ô nhạc và ô lấy tiếng nhận cả tệp video có tiếng.
+3. Với **Nối video** và **Nối nhạc**: đổi thứ tự bằng cách kéo các dòng, bấm nút mũi tên hoặc Alt+↑ / Alt+↓; cắt từng tệp bằng ô **Từ** / **Đến** (phút:giây, vd. `1:05.5`; để trống là giữ cả tệp).
+4. Chỉnh **Tuỳ chọn** (âm lượng, độ dài đầu ra, chuyển cảnh, định dạng xuất…). Trang hiện **Thời lượng đầu ra**, cho biết sẽ nối nhanh hay phải nén lại, và báo rõ chỗ cần sửa nếu có. Nút **Ghép** chỉ bật khi mọi thứ hợp lệ.
+5. Ở **Đầu ra**, chọn thư mục lưu và sửa **Tên tệp** nếu muốn (mặc định `<tên tệp đầu tiên> - merged`), rồi bấm **Ghép**. Theo dõi tiến độ trong **Hàng đợi**.
+
+Mặc định tệp ghép nằm cùng thư mục với tệp đầu tiên và không bao giờ ghi đè (trùng tên thì thêm ` (1)`, ` (2)`). Tệp gốc không bị sửa hay xoá; huỷ giữa chừng thì tệp ghép dở được xoá.
+
+Có hình và tiếng nằm ở hai tệp riêng? Dùng **Ghép hình + tiếng**: cả hai được chép nguyên nên tệp 1 GB cũng chỉ mất vài giây. Nếu tiếng lệch hình, chỉnh **Lệch tiếng** (số dương làm tiếng chậm lại, số âm làm tiếng sớm lên).
+
 #### Cập nhật
 
 - **Ứng dụng**: vào **Giới thiệu** → **Kiểm tra cập nhật**. Nếu có bản mới, ứng dụng hiện mục **Có gì mới**; bấm **Tải về và cài** để tải, kiểm tra và cài, sau đó ứng dụng tự mở lại. Ở bản portable, nút này là **Mở trang phát hành** (xem [Bản portable](#cai-dat)).
@@ -192,6 +220,18 @@ Khi bật **Dễ chia sẻ (H.264)**, độ phân giải có thể thấp hơn "
 **Ứng dụng báo nội dung cần đăng nhập, video riêng tư hoặc bị chặn theo khu vực?**
 Nội dung cần đăng nhập: dùng [tệp cookie](#tep-cookie). Video riêng tư hoặc bị chặn khu vực: ứng dụng không vượt được các giới hạn này.
 
+**Ghép lúc xong ngay, lúc lại lâu?**
+Khi các tệp khớp nhau, ứng dụng chép nguyên dữ liệu nên chỉ mất vài giây. Khi phải nén lại (cắt clip, chuyển cảnh, khác kích thước hoặc tốc độ khung hình, chọn định dạng khác…), thời gian tương tự như chuyển đổi. Trang **Ghép** ghi rõ lý do trước khi bạn bấm **Ghép**.
+
+**Ứng dụng báo "Quá nhiều clip cho khung hình này"?**
+Nén lại nhiều clip độ phân giải cao cần nhiều bộ nhớ, nên ứng dụng giới hạn số clip để máy không bị treo: khung 2160p tối đa 25 clip (12 clip nếu có chuyển cảnh); clip 4K nối thành 1080p tối đa 34 clip (25 clip nếu có chuyển cảnh); clip 1080p dùng được đủ 50. Hãy chọn khung hình nhỏ hơn, bỏ chuyển cảnh hoặc chia ra nhiều lần ghép.
+
+**Video HDR sau khi nối bị nhạt màu?**
+Khi nén lại, clip HDR hoặc 10-bit được chuyển thành 8-bit SDR mà chưa chuyển đổi màu chuẩn, nên màu có thể nhạt; trang **Ghép** cảnh báo trước khi chạy. Nếu các clip cùng thông số, không cắt và không chuyển cảnh, hãy chọn **Giữ nguyên (không nén lại)** ở **Định dạng xuất**: ứng dụng nối nhanh và giữ nguyên hình gốc.
+
+**Tệp "MP4 dễ chia sẻ" không phát được trên iPhone?**
+Ở chế độ **Ghép hình + tiếng**, hình VP9 được chép nguyên vào MP4 và iPhone có thể không phát được. Hãy chuyển tệp đó sang **MP4 H.264 (tương thích nhất)** ở trang **Chuyển đổi**.
+
 <a id="du-lieu-log"></a>
 
 **Dữ liệu và nhật ký nằm ở đâu?**
@@ -200,13 +240,14 @@ Nội dung cần đăng nhập: dùng [tệp cookie](#tep-cookie). Video riêng 
 |---|---|
 | `%USERPROFILE%\Videos\Multimedia Auto Tool` | Tệp tải về (mặc định, đổi được trong **Cài đặt**) |
 | Cùng thư mục với tệp gốc | Tệp chuyển đổi (mặc định, đổi được trong **Cài đặt**) |
+| Cùng thư mục với tệp đầu tiên | Tệp ghép (mặc định; dùng chung **Thư mục xuất mặc định** với tệp chuyển đổi) |
 | `%APPDATA%\MultimediaAutoTool\settings.json` | Cài đặt (**Cài đặt** → **Mở thư mục cài đặt**) |
 | `%LOCALAPPDATA%\MultimediaAutoTool\logs\` | Nhật ký `app.log`, tối đa 5 tệp × 2 MB (**Giới thiệu** → **Mở thư mục nhật ký**) |
 | `%LOCALAPPDATA%\MultimediaAutoTool\bin\` | Thành phần xử lý yt-dlp, ffmpeg, ffprobe, deno (**Cài đặt** → **Mở thư mục thành phần**) |
 | `%LOCALAPPDATA%\Programs\Multimedia Auto Tool\` | Chương trình (bản cài đặt), kèm thư mục `licenses\` |
 
 **Gỡ cài đặt thế nào?**
-Đóng ứng dụng, rồi vào **Settings → Apps → Installed apps** (Windows 11) hoặc **Apps & features** (Windows 10), chọn **Download** → **Uninstall**. Trình gỡ luôn xoá thư mục chương trình, sau đó hỏi có xoá luôn cài đặt, nhật ký và các thành phần đã tải không (mặc định **Không**). Tệp video, âm thanh bạn đã tải hoặc chuyển đổi **không bao giờ bị xoá**.
+Đóng ứng dụng, rồi vào **Settings → Apps → Installed apps** (Windows 11) hoặc **Apps & features** (Windows 10), chọn **Download** → **Uninstall**. Trình gỡ luôn xoá thư mục chương trình, sau đó hỏi có xoá luôn cài đặt, nhật ký và các thành phần đã tải không (mặc định **Không**). Tệp video, âm thanh bạn đã tải, chuyển đổi hoặc ghép **không bao giờ bị xoá**.
 Với bản portable: xoá thư mục đã giải nén; muốn sạch hoàn toàn thì xoá thêm `%LOCALAPPDATA%\MultimediaAutoTool` và `%APPDATA%\MultimediaAutoTool`.
 
 **Tăng tốc phần cứng không được dùng?**
@@ -265,8 +306,8 @@ Bản phát hành phải là **Latest** (không phải draft hay pre-release) v�
 
 ```
 src/mat/
-  core/          logic không phụ thuộc giao diện: downloader, converter, platforms, hwaccel, updater, engines, settings, i18n, theme…
-  ui/            PySide6: main_window + các trang Download / Convert / Settings / About, widgets/
+  core/          logic không phụ thuộc giao diện: downloader, converter, merger, platforms, hwaccel, updater, engines, settings, i18n, theme…
+  ui/            PySide6: main_window + các trang Download / Convert / Merge / Settings / About, widgets/
   resources/     i18n/en.json, vi.json · styles/*.qss · icons/ · ytdlp_plugins/ (plugin yt-dlp: Threads)
 tests/           pytest
 scripts/         fetch_engines.py, fetch_ffmpeg_source.py, gen_notices.py, build.ps1, smoke_core.py…
@@ -309,7 +350,7 @@ Toàn văn các giấy phép (GPL v3, LGPL v3, Unlicense, MIT và giấy phép c
 
 ## English
 
-Download is a Windows app that downloads video and music from YouTube, Facebook, TikTok and 1000+ other sites, then converts them to the format you need (including 4K, Lossless and Hi-Res) in a few clicks.
+Download is a Windows app that downloads video and music from YouTube, Facebook, TikTok and 1000+ other sites, then converts them to the format you need (including 4K, Lossless and Hi-Res) or merges videos and music together, in a few clicks.
 
 ![Downloads page, Light theme, English](docs/screenshots/download-light-en.png)
 
@@ -325,6 +366,7 @@ Download is a Windows app that downloads video and music from YouTube, Facebook,
 - **Queues** for downloads and conversions run in parallel and show progress, speed and time left, with Cancel, Retry and Open folder.
 - **Video conversion**: H.264, H.265, VP9, AV1, GIF, resize up to 4K, trim.
 - **Audio conversion**: MP3, AAC, FLAC Lossless, WAV 16/24/32-bit, ALAC, Opus, OGG; Hi-Res 96/192 kHz.
+- **Merge video and music**: add music to a video, join several videos or songs, or combine the picture of one file with the sound of another. Volume sliders, music start point, per-clip trim and transitions; a fast join without re-encoding when the files match. Source files are never modified or deleted ([how to](#merge)).
 - **Hardware acceleration** on NVIDIA (NVENC), Intel (Quick Sync) or AMD (AMF) GPUs, detected automatically, with automatic fallback to the CPU if the GPU encoder fails.
 - **One-click updates** for both the app and its engines (yt-dlp, ffmpeg, deno).
 - **English / Vietnamese** UI that switches instantly without a restart; **Light / Dark / Auto** theme that follows Windows.
@@ -366,6 +408,19 @@ Available sample rates: Keep original, 44.1, 48, 96, 192 kHz (depending on the p
 
 ![Convert page with the FLAC 24-bit 96 kHz preset](docs/screenshots/convert-hires-light-en.png)
 
+**Merge modes** (**Merge** page)
+
+| Mode | Input → output | Main options |
+|---|---|---|
+| Add music | 1 video + 1 song → 1 video | Mix with the video's own sound or replace it · original and music volume 0–200 % · music starts from (skip an intro), music comes in at · length follows the video / the music / the shorter file · loop the music · fade in, fade out 1–10 s |
+| Join videos | 2–50 clips → 1 video | Reorder, trim the start/end of each clip · transitions Fade / Fade through black / Slide (0.5–2 s) · frame size, frame rate · MP4 H.264, MP4 H.265, MKV |
+| Join audio | 2–100 songs → 1 audio file | Trim each song · join directly, crossfade 1–10 s or add silence · even out the loudness · MP3, AAC, FLAC, WAV, ALAC, Opus, OGG, up to Hi-Res |
+| Video + audio | 1 file for the picture + 1 file for the sound → 1 video | Copied as is, no re-encoding · sound offset ±10 s · Easy to share MP4 |
+
+When the files match (same formats, no trim, no transition…), the app does a **fast join without re-encoding**: it takes seconds and keeps the original quality. When re-encoding is needed, the Merge page says why (e.g. "the frame sizes differ", "a transition is used") and uses the same quality slider and hardware acceleration as the Convert page. Adding music to a video does not re-encode the picture, unless the video has to be extended to the length of the music.
+
+![Merge page, Add music mode with volume sliders](docs/screenshots/merge-music-light-en.png)
+
 <a id="supported-platforms"></a>
 
 ### Supported platforms
@@ -394,21 +449,21 @@ YouTube · Facebook · Instagram · Threads · TikTok · X (Twitter) · Reddit �
 
 #### Installer (recommended)
 
-1. Open the [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) page and download `Multimedia-Auto-Tool-Setup-1.0.4.exe`.
+1. Open the [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) page and download `Multimedia-Auto-Tool-Setup-1.1.0.exe`.
 2. Run it. **No admin rights needed**: the app installs for your account only, into `%LOCALAPPDATA%\Programs\Multimedia Auto Tool`. The installer is available in English and Vietnamese and can add a Desktop shortcut.
 3. If Windows shows **"Windows protected your PC"**, click **More info** → **Run anyway**.
 
 The installer copies the engines straight into `%LOCALAPPDATA%\MultimediaAutoTool\bin` (a single copy on the machine) and never overwrites a newer engine you already updated from inside the app.
 
-> **Why the SmartScreen warning?** Version 1.0.4 is not code-signed yet, so Windows does not recognize the publisher. Antivirus software may also take longer than usual to scan it on first run. To make sure the file was not tampered with, compare its SHA-256 with the `.sha256` file on the Releases page:
+> **Why the SmartScreen warning?** Version 1.1.0 is not code-signed yet, so Windows does not recognize the publisher. Antivirus software may also take longer than usual to scan it on first run. To make sure the file was not tampered with, compare its SHA-256 with the `.sha256` file on the Releases page:
 >
 > ```powershell
-> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.0.4.exe -Algorithm SHA256
+> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.1.0.exe -Algorithm SHA256
 > ```
 
 #### Portable version (no install)
 
-1. Download `Multimedia-Auto-Tool-1.0.4-portable.zip` from [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
+1. Download `Multimedia-Auto-Tool-1.1.0-portable.zip` from [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
 2. Extract it anywhere, open the `Multimedia Auto Tool` folder and run `MultimediaAutoTool.exe`.
 
 The engines ship in the `engines\` folder next to the exe and are used in place. Note:
@@ -454,6 +509,20 @@ Some content is only visible when you are signed in (Facebook Reels in private g
 2. Under **Output**, pick the **Video** or **Audio** tab, then a **Preset** and options (resolution, sample rate, bit depth…).
 3. Click **Convert**. By default the new file goes next to the original and never overwrites anything: on a name clash the app adds ` (1)`, ` (2)`.
 
+<a id="merge"></a>
+
+#### Merge video and music
+
+1. Open the **Merge** page and pick a mode at the top: **Add music**, **Join videos**, **Join audio** or **Video + audio**.
+2. Add files: drag and drop them onto the page, or click **Choose file...** (Add music, Video + audio) or **Add files** / **Add folder** (Join videos, Join audio). The music and sound slots also accept a video file with sound.
+3. In **Join videos** and **Join audio**: reorder by dragging rows, with the arrow buttons or with Alt+Up / Alt+Down; trim each file with **From** / **To** (m:ss.s, e.g. `1:05.5`; leave empty to keep the whole file).
+4. Adjust the **Options** (volume, output length, transition, output format…). The page shows the **Output length**, tells you whether it will do a fast join or re-encode, and points out anything to fix. **Merge** is enabled only when everything is valid.
+5. Under **Output**, pick the folder and edit the **File name** if you like (default `<first file name> - merged`), then click **Merge**. Follow the progress in the **Queue**.
+
+By default the merged file goes next to the first file and never overwrites anything (on a name clash the app adds ` (1)`, ` (2)`). Source files are never modified or deleted; cancelling removes the unfinished file.
+
+Have the picture and the sound in two separate files? Use **Video + audio**: both are copied as they are, so even a 1 GB file takes only seconds. If the sound is out of sync, adjust **Sound offset** (positive values play the sound later, negative values earlier).
+
 #### Update
 
 - **The app**: go to **About** → **Check for updates**. When a new version exists, the app shows **What's new**; click **Download & install** to download, verify and install it. The app restarts by itself. In the portable version this button is **Open release page** instead (see [Portable version](#installation)).
@@ -487,6 +556,18 @@ With **Easy to share (H.264)** on, the resolution can be lower than "Best availa
 **The app says the content requires sign-in, is private, or is not available in my region?**
 Sign-in required: use a [cookies file](#cookies-file). Private or region-blocked videos: the app cannot bypass these restrictions.
 
+**Why is a merge sometimes instant and sometimes slow?**
+When the files match, the app copies the data as it is, which takes only seconds. When re-encoding is needed (trimmed clips, transitions, different frame sizes or frame rates, a different output format…), it takes about as long as a conversion. The **Merge** page shows the reason before you click **Merge**.
+
+**The app says "Too many clips for this frame size"?**
+Re-encoding many high-resolution clips needs a lot of memory, so the app limits the number of clips to keep your PC from freezing: at 2160p, up to 25 clips (12 with transitions); 4K clips joined into 1080p, up to 34 clips (25 with transitions); 1080p clips can use the full 50. Choose a smaller frame size, drop the transitions or merge in several batches.
+
+**HDR video looks washed out after joining?**
+When re-encoding, HDR and 10-bit clips become 8-bit SDR without proper color conversion, so colors may look washed out; the **Merge** page warns you before it starts. If the clips have the same settings, are not trimmed and have no transitions, pick **Keep as is (no re-encoding)** as the **Output format**: the app does a fast join and keeps the original picture.
+
+**An "Easy to share MP4" file does not play on iPhone?**
+In **Video + audio** mode, a VP9 picture is copied into the MP4 as it is, and iPhone may not play it. Convert that file to **MP4 H.264 (most compatible)** on the **Convert** page.
+
 <a id="data-logs"></a>
 
 **Where are my data and logs?**
@@ -495,13 +576,14 @@ Sign-in required: use a [cookies file](#cookies-file). Private or region-blocked
 |---|---|
 | `%USERPROFILE%\Videos\Multimedia Auto Tool` | Downloaded files (default; change it in **Settings**) |
 | Same folder as the source file | Converted files (default; change it in **Settings**) |
+| Same folder as the first file | Merged files (default; shares the **Default output folder** with converted files) |
 | `%APPDATA%\MultimediaAutoTool\settings.json` | Settings (**Settings** → **Open settings folder**) |
 | `%LOCALAPPDATA%\MultimediaAutoTool\logs\` | `app.log`, up to 5 files × 2 MB (**About** → **Open log folder**) |
 | `%LOCALAPPDATA%\MultimediaAutoTool\bin\` | yt-dlp, ffmpeg, ffprobe, deno engines (**Settings** → **Open engines folder**) |
 | `%LOCALAPPDATA%\Programs\Multimedia Auto Tool\` | The program (installer version), including the `licenses\` folder |
 
 **How do I uninstall?**
-Close the app, then go to **Settings → Apps → Installed apps** (Windows 11) or **Apps & features** (Windows 10), select **Download** → **Uninstall**. The uninstaller always removes the program folder, then asks whether to also delete your settings, logs and downloaded engines (default **No**). Your downloaded and converted media files are **never deleted**.
+Close the app, then go to **Settings → Apps → Installed apps** (Windows 11) or **Apps & features** (Windows 10), select **Download** → **Uninstall**. The uninstaller always removes the program folder, then asks whether to also delete your settings, logs and downloaded engines (default **No**). Your downloaded, converted and merged media files are **never deleted**.
 Portable version: delete the extracted folder; for a full clean-up also delete `%LOCALAPPDATA%\MultimediaAutoTool` and `%APPDATA%\MultimediaAutoTool`.
 
 **Hardware acceleration is not used?**
@@ -560,8 +642,8 @@ The release must be **Latest** (not a draft or pre-release) and the repository m
 
 ```
 src/mat/
-  core/          UI-independent logic: downloader, converter, platforms, hwaccel, updater, engines, settings, i18n, theme…
-  ui/            PySide6: main_window + Download / Convert / Settings / About pages, widgets/
+  core/          UI-independent logic: downloader, converter, merger, platforms, hwaccel, updater, engines, settings, i18n, theme…
+  ui/            PySide6: main_window + Download / Convert / Merge / Settings / About pages, widgets/
   resources/     i18n/en.json, vi.json · styles/*.qss · icons/ · ytdlp_plugins/ (yt-dlp plugin: Threads)
 tests/           pytest
 scripts/         fetch_engines.py, fetch_ffmpeg_source.py, gen_notices.py, build.ps1, smoke_core.py…
