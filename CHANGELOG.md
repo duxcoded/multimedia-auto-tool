@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-23
+
+> Sửa lỗi trang **Ghép**: khi nối nhanh (không nén lại) các tệp từ máy hoặc phần mềm khác nhau, tệp ra có thể mất hình, sai độ dài mà ứng dụng vẫn báo xong. Từ bản này, ứng dụng nhận ra các tệp đó, nén lại cho đúng và nói rõ lý do. Nếu bạn đã nối tệp bằng bản 1.1.0, hãy xem lại kết quả; tệp gốc không bị ảnh hưởng.
+
+### Fixed
+
+- **Join videos** and **Join audio** without re-encoding could give a broken file that was reported as done: missing frames, a picture that stands still or lasts far too long, or decoding errors. It happened with files that look the same but store their timestamps in different units (for example a clip from an iPhone and one from an Android phone, or an MP4 and an MKV) or were encoded with different settings (most of all H.265). It also happened with MP4 clips whose start or end had been cut off without re-encoding: the removed pictures came back at the joint. Such files are now re-encoded, and the page says why. Clips from the same device with the same settings are still joined without re-encoding.
+- **Join audio** with "Keep" on FLAC songs made a file that said it was only as long as the first song. FLAC songs are now always written again as FLAC, with the highest sample rate and bit depth of the list (up to 24-bit), and songs with the same sample rate keep every sample; "Automatic" does this for you, so "Keep" is no longer offered for FLAC. Surround sound stays surround when all songs have the same channels and loudness leveling is off.
+- **Join videos** with re-encoding moved the sound against the picture when a clip's sound and picture do not start at the same moment (for example a file made with "Audio offset" in Video + audio). The clip now keeps its timing: silence, or the first picture, fills the start.
+- **Join videos** with a transition could leave out all clips behind an MKV file whose picture is shorter than its sound.
+
+### Added
+
+- After a join without re-encoding, the app checks the length of the picture and of the sound (not for `.mp3` and `.aac` files, whose length is only an estimate). A file with the wrong length is not kept, and the app tells you how to re-encode the files instead.
+
 ## [1.1.0] - 2026-12-22
 
 > Thêm trang **Ghép** với 4 chế độ: chèn nhạc vào video, nối nhiều video, nối nhiều bài nhạc, ghép hình của tệp này với tiếng của tệp kia. Có thanh âm lượng, chọn đoạn nhạc, lặp/cắt/mờ dần nhạc theo độ dài video, cắt đầu/cuối từng clip, hiệu ứng chuyển cảnh và mờ chồng giữa các bài. Khi được, ứng dụng ghép nhanh mà không nén lại; khi phải nén lại thì nói rõ lý do. Tệp gốc không bao giờ bị sửa hay xoá.
