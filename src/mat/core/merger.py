@@ -93,6 +93,8 @@ TWO_PASS_WEIGHTS = (0.1, 0.9)  # audio pass / video pass share of the progress b
 MUSIC_PREPASS_WEIGHTS = (0.2, 0.8)  # long looped music: cut the usable part / mix
 
 _STEREO48 = f"aresample={MIX_SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo"
+# silence where the sound starts late or has a hole; async=1 never stretches
+_STEREO48_FROM_0 = _STEREO48.replace("aresample=", "aresample=async=1:first_pts=0:osr=")
 _MP4_EXTS = ("mp4", "m4v", "mov")
 _KEEP_EXTS = ("mp4", "mov", "m4v", "mkv", "webm")
 _LOSSLESS_MUSIC = ("flac", "alac", "wavpack", "tta")
@@ -104,12 +106,21 @@ _SHARE_MP4_VIDEO = frozenset({"h264", "hevc", "av1", "vp9"})
 _SHARE_MP4_AUDIO_COPY = frozenset({"aac", "mp3"})
 _HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
 # Stream copy keeps only the first file's codec header. Vorbis is never copied: its setup header (codebooks)
-# depends on the encoder settings, so later files would decode with the wrong codebooks.
+# depends on the encoder settings, so later files would decode with the wrong codebooks. FLAC is not in this table:
+# a .flac file keeps the STREAMINFO of the first song, that is only its length (encoding it again loses nothing).
 _COPY_AUDIO_EXT: dict[str, str] = {
-    "mp3": "mp3", "aac": "m4a", "alac": "m4a", "flac": "flac", "opus": "opus",
+    "mp3": "mp3", "aac": "m4a", "alac": "m4a", "opus": "opus",
     "pcm_s16le": "wav", "pcm_s24le": "wav", "pcm_s32le": "wav",
 }
 _NEVER_COPY_AUDIO = frozenset({"vorbis"})
+# The header of FLAC (STREAMINFO) holds the length and the MD5 of its own file, so it differs between any two files.
+_PER_FILE_HEADER = frozenset({"flac"})
+# Containers that store timestamps: the length of their streams is exact. A bare .mp3 / .aac may only be estimated.
+_TIMED_FORMATS = frozenset({"mov", "matroska", "ogg", "wav"})
+START_TOLERANCE_S = 0.1  # a Matroska file starting late; sound other than AAC hidden before the start
+AAC_PADDING_FRAMES = 3  # padding of the encoder is normal: 1 frame (ffmpeg) to 2112 samples (Apple), 0.26 s at 8 kHz
+END_TOLERANCE_FRAMES = 1.5  # picture hidden behind the end: one frame may only be rounding
+COPY_TOLERANCE_S = (0.5, 0.1)  # length of a copied stream: fixed part, plus this much per joint (codec padding)
 _FRAME_16_9: dict[str, tuple[int, int]] = {"2160": (3840, 2160), "1080": (1920, 1080), "720": (1280, 720)}
 _NTSC_RATES: tuple[tuple[float, str], ...] = (
     (24000 / 1001, "24000/1001"), (30000 / 1001, "30000/1001"), (60000 / 1001, "60000/1001"),
@@ -132,6 +143,10 @@ REASON_LOUDNORM = "merge.reason.loudnorm"
 REASON_GAP = "merge.reason.gap"
 REASON_CROSSFADE = "merge.reason.crossfade"
 REASON_SAMPLE_RATE = "merge.reason.sample_rate"
+REASON_TIMEBASE = "merge.reason.timebase"
+REASON_ENCODER = "merge.reason.encoder"
+REASON_FLAC = "merge.reason.flac"
+REASON_CUT = "merge.reason.cut"
 WARN_HDR = "merge.warn.hdr"
 WARN_NO_ORIG_AUDIO = "merge.warn.no_orig_audio"
 WARN_LOSSY_TO_LOSSLESS = "merge.warn.lossy_to_lossless"
@@ -302,6 +317,16 @@ def video_duration(info: FileInfo) -> float | None:
     """Pure. Length of the video stream (container duration as fallback)."""
     v = info.video
     return (v.duration if v is not None and v.duration else None) or info.duration
+
+
+def picture_end(info: FileInfo) -> float | None:
+    """Pure. Seconds from the start of the file to the end of its picture: longer than :func:`video_duration` when
+    the picture starts later than the sound."""
+    v = info.video
+    if v is None or not v.duration:
+        late = info.start_time if "matroska" in info.format_name else 0.0  # its length counts from 0
+        return max(0.0, info.duration - late) or None if info.duration else None
+    return v.duration + max(0.0, v.start - info.start_time)
 
 
 def audio_duration(info: FileInfo) -> float | None:
@@ -604,6 +629,46 @@ def audio_header_differs(a: StreamInfo, a0: StreamInfo) -> bool:
     return False
 
 
+def time_base_differs(a: StreamInfo, a0: StreamInfo) -> bool:
+    """Pure. The concat demuxer hands out the timestamps of every file in the time base of the first one, without
+    converting them: with another unit the later files play far too fast or too slow, or lose their frames."""
+    return a.time_base != a0.time_base
+
+
+def codec_setup_differs(a: StreamInfo, a0: StreamInfo) -> bool:
+    """Pure. Same codec, but another codec header. A copy keeps the first file's header only, so HEVC of another
+    encoder does not decode, and H.264 needs parameter sets inside an ``avc1`` stream, which not every player reads."""
+    return a.codec == a0.codec and a.codec not in _PER_FILE_HEADER and a.extradata != a0.extradata
+
+
+def _copy_reason(a: StreamInfo, a0: StreamInfo) -> str | None:
+    """Why two streams with equal parameters still cannot be copied one after the other."""
+    if time_base_differs(a, a0):
+        return REASON_TIMEBASE
+    return REASON_ENCODER if codec_setup_differs(a, a0) else None
+
+
+def _hides_frames(s: StreamInfo) -> bool:
+    if s.kind == "audio":
+        limit = START_TOLERANCE_S
+        if s.codec == "aac":
+            limit = AAC_PADDING_FRAMES * (2048 if s.profile.startswith("HE-AAC") else 1024) / (s.sample_rate or 48000)
+        return max(s.hidden, s.hidden_end) > limit
+    return s.hidden > 0 or s.overrun or s.hidden_end * (s.fps or 0.0) > END_TOLERANCE_FRAMES
+
+
+def cut_breaks_copy(info: FileInfo, *streams: StreamInfo | None) -> bool:
+    """Pure. A file the concat demuxer cannot place on the common timeline, whatever the other files are:
+
+    * an MP4 whose start or end was cut without re-encoding still holds the frames outside the cut (an edit list
+      hides them); a copy brings them back;
+    * a picture behind the end of its file (``-t … -c copy`` with B-frames) lands among those of the next file;
+    * the length of a Matroska file counts from 0, so one that starts at 5 s leaves a gap of 5 s behind it."""
+    if any(s is not None and _hides_frames(s) for s in streams):
+        return True
+    return "matroska" in info.format_name and info.start_time > START_TOLERANCE_S
+
+
 def stream_layout_differs(infos: Sequence[FileInfo], kind: str) -> bool:
     """Pure. The concat demuxer routes packets by stream index (the output has the first file's streams):
     the mapped video / audio stream must sit at the same index in every file."""
@@ -644,7 +709,7 @@ def _plan_join_video(opts: MergeOptions, infos: list[FileInfo], errs: list[_Issu
             errs.append((errors.PROBE_FAILED, {"name": _name(inp)}))
     if errs:
         return _plan(opts, infos, errs, warns)
-    totals = [video_duration(i) or 0.0 for i in infos]
+    totals = [picture_end(i) or 0.0 for i in infos]
     cuts = [_with_trim(inp, t, errs) for inp, t in zip(opts.inputs, totals)]
     durations = [d for _, d, _ in cuts]
     has_audio = [i.audio is not None for i in infos]
@@ -660,14 +725,19 @@ def _plan_join_video(opts: MergeOptions, infos: list[FileInfo], errs: list[_Issu
 
     for v in vids[1:]:
         assert v is not None
+        found: list[str | None] = []
         if (v.codec, v.profile, v.pix_fmt) != (v0.codec, v0.profile, v0.pix_fmt):
-            add(REASON_CODEC)
+            found.append(REASON_CODEC)
         if (v.width, v.height, v.sar or "1:1") != (v0.width, v0.height, v0.sar or "1:1"):
-            add(REASON_SIZE)
+            found.append(REASON_SIZE)
         if _fps_differs(v.fps, v0.fps):
-            add(REASON_FPS)
+            found.append(REASON_FPS)
         if v.rotation != v0.rotation:
-            add(REASON_ROTATION)
+            found.append(REASON_ROTATION)
+        # another codec, size or rate brings another header and time base along: name only the real difference
+        for reason in found or [_copy_reason(v, v0)]:
+            if reason:
+                add(reason)
     # An explicit frame / frame rate the clips do not have also needs a re-encode
     frame_choice = opts.frame if opts.frame in FRAMES else "first"
     if frame_choice in _FRAME_16_9 and _target_frame(frame_choice, infos) != display_size(v0):
@@ -685,10 +755,14 @@ def _plan_join_video(opts: MergeOptions, infos: list[FileInfo], errs: list[_Issu
             if (a.codec, a.sample_rate, a.channels) != (a0.codec, a0.sample_rate, a0.channels) \
                     or audio_header_differs(a, a0):
                 add(REASON_AUDIO)
+            elif reason := _copy_reason(a, a0):
+                add(reason)
         if a0.codec in _NEVER_COPY_AUDIO or stream_layout_differs(infos, "audio"):
             add(REASON_AUDIO if a0.codec in _NEVER_COPY_AUDIO else REASON_CODEC)
     if stream_layout_differs(infos, "video"):
         add(REASON_CODEC)
+    if not reasons and any(cut_breaks_copy(i, i.video, i.audio) for i in infos):
+        add(REASON_CUT)
     if any(trimmed for _, _, trimmed in cuts):
         add(REASON_TRIM)
     transition = opts.transition if opts.transition in TRANSITIONS else "none"
@@ -754,8 +828,12 @@ class _AudioTarget:
     preset: str
     encoder: str
     sample_rate: int
-    layout: str  # "mono" | "stereo"
+    layout: str  # "mono" | "stereo", or the layout of the songs (FLAC to FLAC)
     bits: int  # lossless formats only (16 / 24 / 32)
+
+
+def _all_flac(infos: Sequence[FileInfo]) -> bool:
+    return all(i.audio is not None and i.audio.codec == "flac" for i in infos)
 
 
 def _join_audio_target(opts: MergeOptions, infos: Sequence[FileInfo]) -> _AudioTarget:
@@ -780,6 +858,10 @@ def _join_audio_target(opts: MergeOptions, infos: Sequence[FileInfo]) -> _AudioT
         rate = max((a.sample_rate or 0 for a in streams), default=0) or MIX_SAMPLE_RATE
     rate = cv.fit_sample_rate(encoder, rate)
     layout = "mono" if streams and all(a.channels == 1 for a in streams) else "stereo"
+    a0 = streams[0]
+    if preset_id == "flac" and _all_flac(infos) and not opts.loudnorm and a0.channel_layout \
+            and all((a.channels, a.channel_layout) == (a0.channels, a0.channel_layout) for a in streams):
+        layout = a0.channel_layout  # surround stays surround: FLAC can only be joined this way
     return _AudioTarget(preset_id, encoder, rate, layout, bits)
 
 
@@ -809,14 +891,20 @@ def _plan_join_audio(opts: MergeOptions, infos: list[FileInfo], errs: list[_Issu
 
     for a in streams[1:]:
         assert a is not None
+        found: list[str | None] = []
         if a.codec != a0.codec:
-            add(REASON_CODEC)
+            found.append(REASON_CODEC)
         if a.sample_rate != a0.sample_rate:
-            add(REASON_SAMPLE_RATE)
+            found.append(REASON_SAMPLE_RATE)
         if a.channels != a0.channels or audio_header_differs(a, a0):
-            add(REASON_AUDIO)
+            found.append(REASON_AUDIO)
+        for reason in found or [_copy_reason(a, a0)]:
+            if reason:
+                add(reason)
     if stream_layout_differs(infos, "audio"):  # e.g. a .m4a (sound = stream 0) + a video (sound = stream 1)
         add(REASON_CODEC)
+    if not reasons and any(cut_breaks_copy(i, i.audio) for i in infos):
+        add(REASON_CUT)
     if any(trimmed for _, _, trimmed in cuts):
         add(REASON_TRIM)
     if crossfade:
@@ -826,7 +914,10 @@ def _plan_join_audio(opts: MergeOptions, infos: list[FileInfo], errs: list[_Issu
     if opts.loudnorm:
         add(REASON_LOUDNORM)
     copy_ext = _COPY_AUDIO_EXT.get(a0.codec)
-    if opts.audio_format != "keep" or copy_ext is None:
+    if _all_flac(infos) and opts.audio_format in ("keep", "auto", "flac") \
+            and (opts.audio_format == "keep" or (opts.sample_rate, opts.bit_depth) == ("keep", "keep")):
+        add(REASON_FLAC)
+    elif opts.audio_format != "keep" or copy_ext is None:
         add(REASON_FORMAT)
     has_video = [i.has_video for i in infos]
     if not reasons:
@@ -1043,19 +1134,25 @@ def _cmd_mux(plan: MergePlan, ffmpeg: Path, out: Path) -> MergeCommand:
     return MergeCommand(passes=(tuple(args),), durations=(plan.duration,), weights=(1.0,))
 
 
-def _seg_inputs(plan: MergePlan) -> list[str]:
-    """``[-ss start] -t D -i <file>`` per segment (fast and frame-accurate when re-encoding)."""
+def _seg_inputs(plan: MergePlan, whole: Sequence[int] = ()) -> list[str]:
+    """``[-ss start] -t D -i <file>`` per segment (fast and frame-accurate when re-encoding); no ``-t`` for the
+    segments in *whole* (read to the end of the file)."""
     args: list[str] = []
-    for seg in plan.segments:
+    for i, seg in enumerate(plan.segments):
         if seg.start > 0:
             args += ["-ss", fmt_s(seg.start)]
-        args += ["-t", fmt_s(seg.duration), "-i", str(plan.options.inputs[seg.index].path)]
+        if i not in whole:
+            args += ["-t", fmt_s(seg.duration)]
+        args += ["-i", str(plan.options.inputs[seg.index].path)]
     return args
 
 
 def _video_branch(i: int, width: int, height: int, fps: str, duration: float) -> str:
-    return (f"[{i}:V:0]fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+    # time 0 = start of the file for picture and sound: one that starts later is filled up (first picture / silence)
+    return (f"[{i}:V:0]fps={fps}:start_time=0,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,"
+            # a picture shorter than planned is held: xfade would end there and drop all the clips behind
+            f"tpad=stop_mode=clone:stop_duration={fmt_s(duration)},"
             f"trim=duration={fmt_s(duration)},setpts=PTS-STARTPTS[v{i}]")
 
 
@@ -1063,7 +1160,7 @@ def _audio_branch(i: int, duration: float, has_audio: bool) -> str:
     d = fmt_s(duration)
     if not has_audio:
         return f"anullsrc=r={MIX_SAMPLE_RATE}:cl=stereo,atrim=duration={d}[a{i}]"
-    return f"[{i}:a:0]{_STEREO48},apad=whole_dur={d},atrim=duration={d},asetpts=PTS-STARTPTS[a{i}]"
+    return f"[{i}:a:0]{_STEREO48_FROM_0},apad=whole_dur={d},atrim=duration={d},asetpts=PTS-STARTPTS[a{i}]"
 
 
 def _chain(labels: Sequence[str], op: Callable[[int], str], last: str, prefix: str) -> list[str]:
@@ -1182,7 +1279,13 @@ def _cmd_join_audio(plan: MergePlan, ffmpeg: Path, out: Path, work: Path) -> Mer
     norm = f"{cv.LOUDNORM}," if opts.loudnorm else ""  # before aresample: loudnorm itself resamples to 192 kHz
     fmt = f"aresample={target.sample_rate},aformat=sample_fmts=fltp:channel_layouts={target.layout}"
     graph: list[str] = []
+    # FLAC songs that are not trimmed keep every sample: a length in milliseconds would cut or pad their end
+    whole = [i for i, seg in enumerate(plan.segments) if _all_flac(plan.infos) and seg.start == 0
+             and seg.duration == audio_duration(plan.infos[seg.index])]
     for i, seg in enumerate(plan.segments):
+        if i in whole:
+            graph.append(f"[{i}:a:0]{norm}{fmt},asetpts=PTS-STARTPTS[a{i}]")
+            continue
         d = fmt_s(seg.duration)
         graph.append(f"[{i}:a:0]{norm}{fmt},apad=whole_dur={d},atrim=duration={d},asetpts=PTS-STARTPTS[a{i}]")
     if crossfade > 0:
@@ -1197,7 +1300,7 @@ def _cmd_join_audio(plan: MergePlan, ffmpeg: Path, out: Path, work: Path) -> Mer
                 labels.append(f"[g{i}]")
         graph.append(f"{''.join(labels)}concat=n={len(labels)}:v=0:a=1[aout]")
     fg = work / "join_audio.fg.txt"
-    args = _head(ffmpeg) + _seg_inputs(plan) + ["-/filter_complex", str(fg), "-map", "[aout]",
+    args = _head(ffmpeg) + _seg_inputs(plan, whole) + ["-/filter_complex", str(fg), "-map", "[aout]",
                                                  *_audio_encode_args(target), "-map_metadata", "-1", *title,
                                                  *_rf64(plan.ext), *_faststart(plan.ext), str(out)]
     return MergeCommand(passes=(tuple(args),), durations=(plan.duration,), weights=(1.0,),
@@ -1301,6 +1404,36 @@ def estimate_memory_mb(width: int, height: int, clips: int, transitions: bool,
 # =============================================================================
 
 
+def copied_stream_errors(plan: MergePlan, out: FileInfo) -> list[str]:
+    """Pure. What is wrong with the length of each stream of a join made by copying (empty = fine).
+
+    :func:`plan_merge` already refuses files that cannot be copied one after the other; this looks at the result,
+    because ffmpeg ends with exit code 0 either way. The length of the whole file is not enough: the sound can be
+    right while the picture is not. A stream lasts at least as long as that stream of all the sources (as far as the
+    files tell), and at most as long as all the files. Sources whose length is only an estimate are not judged."""
+    if any(not _TIMED_FORMATS & set(i.format_name.split(",")) for i in plan.infos):
+        return []
+    slack = COPY_TOLERANCE_S[0] + COPY_TOLERANCE_S[1] * (len(plan.infos) - 1)
+    wrong: list[str] = []
+    checks: list[tuple[str, Callable[[FileInfo], float | None], bool]] = [
+        ("video", video_duration, plan.options.mode == "join_video"),
+        ("audio", audio_duration, plan.audio_codec == "copy"),
+    ]
+    for kind, length, wanted in checks:
+        if not wanted:
+            continue
+        if (out.video if kind == "video" else out.audio) is None:
+            wrong.append(f"{kind}: missing")
+            continue
+        own = [(s.duration if s is not None else None) or 0.0
+               for s in ((i.video if kind == "video" else i.audio) for i in plan.infos)]
+        low, high = sum(own), sum(max(d, i.duration or 0.0) for d, i in zip(own, plan.infos))
+        got = length(out) or 0.0
+        if not low - slack <= got <= high + slack:
+            wrong.append(f"{kind}: {got:.2f} s instead of {low:.2f} to {high:.2f} s")
+    return wrong
+
+
 def _reserve_merged(opts: MergeOptions, ext: str) -> Path:
     """Pick a free output name and reserve it in the set shared with Convert (no collisions)."""
     with cv._reserved_lock:  # noqa: SLF001 - one reservation set for Convert and Merge
@@ -1356,7 +1489,7 @@ class MergeJob(JobBase):
             self._set_status(STATUS_PROBING)
             found: list[FileInfo] = []
             for inp in opts.inputs:
-                info = cv.probe_in_job(self, Path(inp.path))
+                info = cv.probe_in_job(self, Path(inp.path), tail=True)
                 if info is None:  # cancelled while probing
                     self._finish_cancelled()
                     return
@@ -1399,6 +1532,15 @@ class MergeJob(JobBase):
                 self._finish_cancelled()
                 return
             if rc == 0 and self.partial_path.exists():
+                wrong = self._check_copy(plan)
+                if self._cancel.is_set():
+                    self._finish_cancelled()
+                    return
+                if wrong:
+                    raw = "\n".join([self.tail_text(), *wrong])
+                    self._delete_partial()
+                    self._finish_failed(errors.MERGE_BAD_OUTPUT, raw)
+                    return
                 final = self._commit_output()
                 self.progress.emit(100.0, "", "")
                 self._set_status(STATUS_DONE)
@@ -1443,6 +1585,20 @@ class MergeJob(JobBase):
                 return (rc if rc != 0 else 1), i
             base += weight * 100
         return 0, count - 1
+
+    def _check_copy(self, plan: MergePlan) -> list[str]:
+        """Read the partial file of a join made by copying (see :func:`copied_stream_errors`)."""
+        if not plan.fast or plan.options.mode not in ("join_video", "join_audio"):
+            return []
+        assert self.partial_path is not None
+        try:
+            out = cv.probe_in_job(self, self.partial_path)
+        except ConvertError as exc:
+            if exc.key != errors.PROBE_FAILED:  # a busy disk or a missing ffprobe says nothing about the file: keep it
+                self._emit_log(f"length of the joined file not checked: {exc.raw_log or exc.key}")
+                return []
+            return [f"cannot read the joined file: {exc.raw_log or exc.key}"]
+        return copied_stream_errors(plan, out) if out is not None else []  # None = cancelled
 
     def _error_params(self, key: str, out_dir: Path) -> dict[str, Any]:
         if key == errors.OUTPUT_DIR:
@@ -1552,6 +1708,7 @@ __all__ = [
     "build_merge_args",
     "concat_list_text",
     "concat_quote",
+    "copied_stream_errors",
     "default_output_stem",
     "display_size",
     "estimate_memory_mb",
@@ -1561,6 +1718,7 @@ __all__ = [
     "max_clips_for",
     "merged_output_path",
     "output_title",
+    "picture_end",
     "plan_merge",
     "sanitize_stem",
     "video_duration",

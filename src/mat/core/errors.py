@@ -71,12 +71,13 @@ MERGE_SHARE_MP4_VIDEO = "error.merge_share_mp4_video"  # {codec}
 MERGE_TOO_HEAVY = "error.merge_too_heavy"  # {max}
 MERGE_COMMAND_TOO_LONG = "error.merge_command_too_long"
 MERGE_BAD_NAME = "error.merge_bad_name"
+MERGE_BAD_OUTPUT = "error.merge_bad_output"  # joined by copying, but a stream has the wrong length
 
 MERGE_KEYS: frozenset[str] = frozenset(
     {
         MERGE_TOO_FEW, MERGE_TOO_MANY, MERGE_NEED_VIDEO, MERGE_NEED_AUDIO, MERGE_TRIM_ORDER, MERGE_TRIM_RANGE,
         MERGE_SEGMENT_SHORT, MERGE_SEGMENT_VS_TRANSITION, MERGE_MUSIC_START, MERGE_MUSIC_AT, MERGE_OFFSET,
-        MERGE_SHARE_MP4_VIDEO, MERGE_TOO_HEAVY, MERGE_COMMAND_TOO_LONG, MERGE_BAD_NAME,
+        MERGE_SHARE_MP4_VIDEO, MERGE_TOO_HEAVY, MERGE_COMMAND_TOO_LONG, MERGE_BAD_NAME, MERGE_BAD_OUTPUT,
     }
 )
 

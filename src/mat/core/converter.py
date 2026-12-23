@@ -10,6 +10,7 @@ Layers
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -48,6 +50,7 @@ LOSSY_AUDIO_CODECS: frozenset[str] = frozenset(
 )
 LOUDNORM = "loudnorm=I=-16:TP=-1.5:LRA=11"
 PROBE_TIMEOUT = 30.0
+TAIL_TIMEOUT = 10.0
 
 
 class ConvertError(MatError):
@@ -152,6 +155,14 @@ class StreamInfo:
     rotation: int = 0  # video only: display rotation 0 / 90 / 180 / 270 (Display Matrix or "rotate" tag)
     sar: str = ""  # video only: sample aspect ratio "1:1" ("0:1" is reported as "1:1"); "" = unknown
     color_transfer: str = ""  # video only, e.g. "bt709", "smpte2084" (PQ), "arib-std-b67" (HLG)
+    time_base: str = ""  # unit of the timestamps, e.g. "1/15360"; "" = unknown
+    extradata: str = ""  # hash of the codec header (SPS/PPS, AudioSpecificConfig...); "" = the stream has none
+    start: float = 0.0  # seconds: when the stream starts (sound may start later than the picture, or the other way round)
+    hidden: float = 0.0  # seconds in front of the start that are in the file but not played (MP4 edit list: a clip
+    # whose start was cut without re-encoding; about 0.02 s of AAC padding is normal)
+    hidden_end: float = 0.0  # MP4 only: seconds behind the end that are in the file but not played (0 = none or unknown)
+    overrun: bool = False  # MP4 picture only: a picture starts at or after the end of the file (see probe_tail_args)
+    channel_layout: str = ""  # audio only, e.g. "stereo", "5.1"; "" = unknown
 
 
 @dataclass(frozen=True)
@@ -236,6 +247,31 @@ def _stream_duration(s: dict) -> float | None:
     return _to_float(s.get("duration")) or (_to_float(end - (_to_float(s.get("start_time")) or 0.0)) if end else None)
 
 
+def _negative(v: Any) -> float:
+    """``"-1.200000"`` -> 1.2; anything else -> 0."""
+    try:
+        return max(0.0, -float(v))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _hidden_end(s: dict, before: float) -> float:
+    """MP4 stream: how much longer the stored frames are than the part an edit list plays.
+
+    ``nb_frames`` and ``avg_frame_rate`` describe the stored frames, ``duration`` the played part. For sound only
+    AAC-LC has a known frame length (HE-AAC has a longer one: there the result is too low, never too high)."""
+    frames, played = _to_int(s.get("nb_frames")), _to_float(s.get("duration"))
+    rate = Fraction(0)
+    if s.get("codec_type") == "video":
+        with contextlib.suppress(ValueError, ZeroDivisionError):
+            rate = Fraction(str(s.get("avg_frame_rate")))
+    elif s.get("codec_name") == "aac" and str(s.get("profile")).startswith(("LC", "HE-AAC")):  # LD, ELD: shorter
+        rate = Fraction(_to_int(s.get("sample_rate")) or 0, 1024)
+    if frames is None or played is None or rate <= 0:
+        return 0.0
+    return max(0.0, float(frames / rate) - played - before)
+
+
 def _rate(v: Any) -> float | None:
     if not v or v in ("0/0", "N/A"):
         return None
@@ -277,10 +313,17 @@ def parse_file_info(data: dict, path: Path) -> FileInfo:
     """Pure. ``ffprobe -show_format -show_streams -of json`` -> :class:`FileInfo`."""
     fmt = data.get("format") or {}
     streams: list[StreamInfo] = []
+    hidden: dict[int, float] = {}
+    for p in data.get("packets") or []:
+        if "D" in str(p.get("flags", "")):  # "discard": decoded, never shown
+            at = int(p.get("stream_index", -1))
+            hidden[at] = max(hidden.get(at, 0.0), _negative(p.get("pts_time")))
     for s in data.get("streams") or []:
         ctype = s.get("codec_type")
         kind = ctype if ctype in ("video", "audio", "subtitle") else "data"
         is_video = kind == "video"
+        index = int(s.get("index", len(streams)))
+        before = hidden.get(index, 0.0)
         bit_depth = _to_int(s.get("bits_per_raw_sample"))
         if kind == "audio" and bit_depth is None:
             bit_depth = _SAMPLE_FMT_BITS.get(str(s.get("sample_fmt", "")))
@@ -288,7 +331,7 @@ def parse_file_info(data: dict, path: Path) -> FileInfo:
                 bit_depth = _to_int(s.get("bits_per_sample"))
         streams.append(
             StreamInfo(
-                index=int(s.get("index", len(streams))),
+                index=index,
                 kind=kind,  # type: ignore[arg-type]
                 codec=str(s.get("codec_name") or ""),
                 width=_to_int(s.get("width")),
@@ -307,6 +350,12 @@ def parse_file_info(data: dict, path: Path) -> FileInfo:
                 rotation=_rotation(s) if is_video else 0,
                 sar=_sar(s.get("sample_aspect_ratio")) if is_video else "",
                 color_transfer=str(s.get("color_transfer") or "") if is_video else "",
+                time_base=str(s.get("time_base") or ""),
+                extradata=str(s.get("extradata_hash") or ""),
+                start=_to_float(s.get("start_time")) or 0.0,
+                hidden=before,
+                hidden_end=_hidden_end(s, before) if "mov" in str(fmt.get("format_name")) else 0.0,
+                channel_layout=str(s.get("channel_layout") or "") if kind == "audio" else "",
             )
         )
     duration = _to_float(fmt.get("duration"))
@@ -331,11 +380,16 @@ def probe_args(path: Path) -> list[str]:
     ffprobe = engines.find("ffprobe")
     if ffprobe is None:
         raise ConvertError(errors.ENGINE_MISSING, "ffprobe not found", name="ffprobe")
-    return [str(ffprobe), "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)]
+    return [str(ffprobe), "-v", "error", "-show_format", "-show_streams", "-show_data_hash", "sha256",
+            # the first packets only: enough to see frames hidden in front of the start (StreamInfo.hidden)
+            "-show_packets", "-read_intervals", "%+#32", "-show_entries", "packet=stream_index,pts_time,flags",
+            "-of", "json", str(path)]
 
 
-def probe_file(path: Path, timeout: float = PROBE_TIMEOUT) -> FileInfo:
-    """Blocking ffprobe; call from a worker thread. Raises :class:`ConvertError`."""
+def probe_file(path: Path, timeout: float = PROBE_TIMEOUT, tail: bool = False) -> FileInfo:
+    """Blocking ffprobe; call from a worker thread. Raises :class:`ConvertError`.
+
+    *tail*: also look at the end of an MP4 / MOV (:func:`probe_tail_args`); only joining needs it."""
     path = Path(path)
     args = probe_args(path)
     try:
@@ -344,7 +398,43 @@ def probe_file(path: Path, timeout: float = PROBE_TIMEOUT) -> FileInfo:
         raise ConvertError(errors.TIMEOUT, f"ffprobe timed out after {timeout:.0f}s") from exc
     except OSError as exc:
         raise ConvertError(errors.ENGINE_MISSING, str(exc), name="ffprobe") from exc
-    return parse_probe_output(res.returncode, res.stdout, res.stderr, path)
+    info = parse_probe_output(res.returncode, res.stdout, res.stderr, path)
+    if tail and (args := probe_tail_args(info)):
+        try:
+            info = parse_probe_tail(info, run_engine(args, min(timeout, TAIL_TIMEOUT)).stdout)
+        except (subprocess.TimeoutExpired, OSError) as exc:  # only a detail: the file itself is readable
+            log.warning("end of %s not checked: %r", path.name, exc)
+    return info
+
+
+def probe_tail_args(info: FileInfo) -> list[str]:
+    """ffprobe command that reads the last pictures of an MP4 / MOV; ``[]`` for other files.
+
+    ``ffmpeg -t 1.33 -c copy`` stops in decoding order. With B-frames the last picture of such a clip belongs
+    further back, pictures between are missing, and the length in the file only counts the pictures. Nothing in the
+    header tells: only the time of the last pictures does."""
+    ffprobe = engines.find("ffprobe")
+    if ffprobe is None or info.video is None or "mov" not in info.format_name:
+        return []
+    # from the last key frame on. Without an end ("1000000%") ffprobe stops at random, one time in ten at once
+    return [str(ffprobe), "-v", "error", "-select_streams", str(info.video.index),
+            "-read_intervals", "1000000%+#1000000",
+            "-show_entries", "packet=pts_time", "-of", "json", str(info.path)]
+
+
+def parse_probe_tail(info: FileInfo, stdout: bytes) -> FileInfo:
+    """Pure. *info* with :attr:`StreamInfo.overrun` of the picture; unchanged if ffprobe gave nothing useful.
+
+    The end is that of the whole file, because that is where the next file starts in a join."""
+    video = info.video
+    try:
+        packets = json.loads(stdout.decode("utf-8", "replace"))["packets"]
+        last = max(float(p["pts_time"]) for p in packets if "pts_time" in p)
+    except (ValueError, KeyError, TypeError):
+        return info
+    if video is None or info.duration is None or last < info.start_time + info.duration - 0.1 / (video.fps or 30.0):
+        return info
+    return replace(info, streams=[replace(s, overrun=True) if s is video else s for s in info.streams])
 
 
 def parse_probe_output(returncode: int, stdout: bytes, stderr: bytes, path: Path) -> FileInfo:
@@ -739,18 +829,31 @@ def _release_output(path: Path | None) -> None:
             _reserved.discard(str(path).lower())
 
 
-def probe_in_job(job: JobBase, path: Path) -> FileInfo | None:
-    """ffprobe as *job*'s child process, so ``job.cancel()`` kills it. ``None`` = cancelled."""
-    proc = job._start_process(probe_args(path), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def probe_in_job(job: JobBase, path: Path, tail: bool = False) -> FileInfo | None:
+    """ffprobe as *job*'s child process, so ``job.cancel()`` kills it. ``None`` = cancelled.
+
+    *tail*: also look at the end of the file, like :func:`probe_file` does."""
+    def run(args: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        proc = job._start_process(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out, err = proc.communicate(timeout)
+        finally:
+            job._end_process()
+        return proc.proc.returncode, out, err
+
     try:
-        out, err = proc.communicate(PROBE_TIMEOUT)
+        result = run(probe_args(path), PROBE_TIMEOUT)
     except subprocess.TimeoutExpired as exc:
         raise ConvertError(errors.TIMEOUT, f"ffprobe timed out after {PROBE_TIMEOUT:.0f}s") from exc
-    finally:
-        job._end_process()
     if job.is_cancelled:
         return None
-    return parse_probe_output(proc.proc.returncode, out, err, path)
+    info = parse_probe_output(*result, path)
+    if tail and (args := probe_tail_args(info)):
+        try:
+            info = parse_probe_tail(info, run(args, TAIL_TIMEOUT)[1])
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            job._emit_log(f"end of {path.name} not checked: {exc!r}")
+    return None if job.is_cancelled else info
 
 
 def run_ffmpeg_in_job(job: JobBase, args: list[str], duration: float | None,
@@ -971,9 +1074,11 @@ __all__ = [
     "fit_sample_rate",
     "hw_quality_value",
     "parse_probe_output",
+    "parse_probe_tail",
     "probe_args",
     "probe_file",
     "probe_in_job",
+    "probe_tail_args",
     "run_ffmpeg_in_job",
     "scale_filter",
     "select_encoder",

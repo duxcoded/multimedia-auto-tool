@@ -123,9 +123,13 @@ def media_duration(info: Any) -> float | None:
     for stream in (video, audio):
         d = getattr(stream, "duration", None) if stream is not None else None
         if isinstance(d, (int, float)) and d > 0:
-            return float(d)
+            late = getattr(stream, "start", 0.0) - getattr(info, "start_time", 0.0) if stream is video else 0.0
+            return float(d) + max(0.0, late)  # like merger.picture_end
     d = getattr(info, "duration", None)
-    return float(d) if isinstance(d, (int, float)) and d > 0 else None
+    if not isinstance(d, (int, float)):
+        return None
+    d -= getattr(info, "start_time", 0.0) if "matroska" in getattr(info, "format_name", "") else 0.0
+    return float(d) if d > 0 else None
 
 
 def media_summary(info: Any, channels_text: str = "{n} ch") -> str:

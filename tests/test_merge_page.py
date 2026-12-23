@@ -272,6 +272,30 @@ def test_mixed_clips_explain_reencoding_and_warn_hdr(page, fake: FakeBackend) ->
     assert page.btn_merge.isEnabled()
 
 
+@pytest.mark.parametrize("lang", ["en", "vi"])
+def test_files_that_cannot_be_copied_say_why(page, fake: FakeBackend, lang: str) -> None:  # noqa: ANN001, F811
+    """1.1.1: another time base or codec header, and FLAC, are never joined by copying."""
+    i18n.translator().load(lang)
+    try:
+        for kw, reason in ((dict(time_base="1/90000"), "timebase"), (dict(extradata="SHA256:2"), "encoder")):
+            page.set_mode("join_video")
+            page.clear_inputs()
+            _add(page, fake, {"a.mp4": dict(time_base="1/15360", extradata="SHA256:1"),
+                              "b.mp4": {"time_base": "1/15360", "extradata": "SHA256:1", **kw}})
+            assert page.path_label.text() == i18n.tr("merge.path.reencode", reasons=i18n.tr(f"merge.reason.{reason}"))
+            assert "keep" not in [page.combo_vformat.itemData(i) for i in range(page.combo_vformat.count())]
+            assert page.btn_merge.isEnabled() and page.quality.isEnabled()
+        assert fake.probed_tails and all(fake.probed_tails)  # the end of an MP4 is looked at, too
+        page.set_mode("join_audio")
+        page.clear_inputs()
+        _add(page, fake, {"1.flac": {}, "2.flac": {}})
+        assert "keep" not in [page.combo_aformat.itemData(i) for i in range(page.combo_aformat.count())]
+        assert page.path_label.text() == i18n.tr("merge.path.reencode", reasons=i18n.tr("merge.reason.flac"))
+        assert page.ext_label.text() == ".flac" and page.btn_merge.isEnabled()
+    finally:
+        i18n.translator().load("en")
+
+
 def test_transition_length_enabled_only_with_transition(page) -> None:  # noqa: ANN001
     page.set_mode("join_video")
     set_combo_value(page.combo_transition, "none")
@@ -424,13 +448,13 @@ def test_failed_probe_is_not_sticky(page, fake: FakeBackend) -> None:  # noqa: A
     real_probe = conv.probe_file
     calls = {"n": 0}
 
-    def flaky(path: Path, timeout: float = 30.0):  # noqa: ANN202
+    def flaky(path: Path, timeout: float = 30.0, tail: bool = False):  # noqa: ANN202
         calls["n"] += 1
         if calls["n"] == 1:
             from fakes.fake_core import ConvertError
 
             raise ConvertError("error.engine_missing", "", name="ffprobe")
-        return real_probe(path, timeout)
+        return real_probe(path, timeout, tail)
 
     conv.probe_file = flaky
     page.set_mode("join_video")

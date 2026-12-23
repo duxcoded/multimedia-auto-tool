@@ -1019,7 +1019,7 @@ class MergePage(QWidget):
                     task.report((f, cached[0], sig, "", {}))
                     continue
                 try:
-                    task.report((f, mod.probe_file(Path(f)), sig, "", {}))
+                    task.report((f, mod.probe_file(Path(f), tail=True), sig, "", {}))
                 except Exception as exc:  # noqa: BLE001 - per-file failure, keep going
                     key = getattr(exc, "key", "error.probe_failed")
                     params = getattr(exc, "params", None) or {"name": os.path.basename(f)}

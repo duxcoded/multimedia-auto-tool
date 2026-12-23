@@ -577,6 +577,7 @@ class FakeBackend(Backend):
         }
         self.engines_missing_list: list[str] = []
         self.probed_files: list[str] = []
+        self.probed_tails: list[bool] = []  # probe_file(tail=...), only the Merge page asks for it
         self.file_infos: dict[str, FileInfo] = {}  # file name -> what probe_file returns (merge tests)
         self.thumb_png: bytes | None = None  # what frame_thumbnail returns (None = placeholder icon)
         self.thumb_requests: list[tuple[str, float]] = []
@@ -601,10 +602,11 @@ class FakeBackend(Backend):
         def crf_for_quality(preset: str, q: int) -> int:
             return round(28 - 10 * q / 100)
 
-        def probe_media(path: Path, timeout: float = 30.0) -> FileInfo:
+        def probe_media(path: Path, timeout: float = 30.0, tail: bool = False) -> FileInfo:
             if backend.probe_delay:
                 threading.Event().wait(backend.probe_delay)
             backend.probed_files.append(str(path))
+            backend.probed_tails.append(tail)
             known = backend.file_infos.get(Path(path).name)
             if known is not None:
                 return known

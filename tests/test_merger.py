@@ -589,10 +589,11 @@ def test_join_video_reencode_single_pass_command() -> None:
     assert has_seq(a, "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264")
     assert has_seq(a, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-map_metadata", "-1")
     g = graph_of(cmd)
-    assert ("[0:V:0]fps=30,scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,trim=duration=6,"
-            "setpts=PTS-STARTPTS[v0]") in g
-    assert "[1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=5.5," \
+    assert ("[0:V:0]fps=30:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,"
+            "tpad=stop_mode=clone:stop_duration=6,trim=duration=6,setpts=PTS-STARTPTS[v0]") in g
+    assert "[1:a:0]aresample=async=1:first_pts=0:osr=48000,aformat=sample_fmts=fltp:channel_layouts=stereo," \
+           "apad=whole_dur=5.5," \
            "atrim=duration=5.5,asetpts=PTS-STARTPTS[a1]" in g
     assert "anullsrc=r=48000:cl=stereo,atrim=duration=4[a2]" in g
     assert "[v0][a0][v1][a1][v2][a2][v3][a3]concat=n=4:v=1:a=1[vc][aout];\n[vc]format=yuv420p[vout]" in g
@@ -613,9 +614,9 @@ def test_join_video_frames_and_fps() -> None:
     p = plan("join_video", [a, b], frame="720")
     assert (p.width, p.height) == (1280, 720)
     p = plan("join_video", [a, b])
-    assert p.fps == 30 and "fps=30000/1001," in graph_of(build(p))
+    assert p.fps == 30 and "fps=30000/1001:" in graph_of(build(p))
     p = plan("join_video", [a, b], fps="60")
-    assert p.fps == 60 and "fps=60," in graph_of(build(p))
+    assert p.fps == 60 and "fps=60:" in graph_of(build(p))
 
 
 def test_join_video_transition_two_passes() -> None:
@@ -757,7 +758,7 @@ def test_command_too_long_raises() -> None:
 # =============================================================================
 
 
-@pytest.mark.parametrize(("codec", "ext"), [("mp3", "mp3"), ("aac", "m4a"), ("alac", "m4a"), ("flac", "flac"),
+@pytest.mark.parametrize(("codec", "ext"), [("mp3", "mp3"), ("aac", "m4a"), ("alac", "m4a"),
                                             ("opus", "opus"), ("pcm_s16le", "wav"), ("pcm_s24le", "wav")])
 def test_join_audio_fast(codec, ext) -> None:
     infos = [song(rf"C:\m\{i}.x", 4.0, codec=codec) for i in range(3)]
@@ -1181,8 +1182,10 @@ def test_review2_lossless_bit_depth_must_match(codec: str) -> None:
     a = song(rf"C:\m\a.{ext}", codec=codec, bits=16)
     b = song(rf"C:\m\b.{ext}", codec=codec, bits=24)
     p = plan("join_audio", [a, b], audio_format="keep")
-    assert not p.fast and p.reasons == (mg.REASON_AUDIO,)
-    assert plan("join_audio", [a, replace(a, path=Path(rf"C:\m\c.{ext}"))], audio_format="keep").fast
+    assert not p.fast and p.reasons[0] == mg.REASON_AUDIO
+    if codec != "flac":  # FLAC is never copied (test_merge_copy.py)
+        assert p.reasons == (mg.REASON_AUDIO,)
+        assert plan("join_audio", [a, replace(a, path=Path(rf"C:\m\c.{ext}"))], audio_format="keep").fast
 
 
 def test_review2_aac_profile_must_match() -> None:
