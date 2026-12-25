@@ -5,7 +5,9 @@ name: Release
 #   ffmpeg-source-<commit>.tar.gz (+ .sha256): the FFmpeg source of the exact commit of the bundled ffmpeg.exe
 #   (GPL-3.0 corresponding source; THIRD-PARTY-NOTICES.md points to it).
 # The in-app updater (src/mat/core/updater.py) reads releases/latest and these exact asset names.
-# "Run workflow" (workflow_dispatch) builds the same artifacts without publishing a release.
+# "Run workflow" (workflow_dispatch) builds and tests the same artifacts without publishing a release.
+#
+# build -> update-test (one runner per earlier version, at the same time) -> publish, only if all of them pass.
 
 on:
   push:
@@ -27,8 +29,8 @@ jobs:
       PYTHONUTF8: "1"
       QT_QPA_PLATFORM: offscreen
       GITHUB_TOKEN: ${{ github.token }}  # lifts the GitHub API rate limit for fetch_engines.py
-      UPDATE_FROM: "1.0.3"  # last version named "Multimedia Auto Tool"; the update test starts from it
-      UPDATE_FROM_SHA256: a0aa217a2ad0daf83d674f7da06fc9350286d9fb7ad9f4cadea714f1877ba9ee
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     defaults:
       run:
         shell: pwsh
@@ -48,11 +50,13 @@ jobs:
           if ("v$version" -ne "${{ github.ref_name }}") {
             throw "Tag ${{ github.ref_name }} does not match VERSION file ($version). Bump VERSION first."
           }
-          "VERSION=$version" >> $env:GITHUB_ENV
 
       - name: Read VERSION
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        run: '"VERSION=$((Get-Content VERSION -Raw).Trim())" >> $env:GITHUB_ENV'
+        id: version
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Install dependencies
         run: |
@@ -62,8 +66,9 @@ jobs:
       - name: Fetch engines (yt-dlp, ffmpeg, ffprobe, deno)
         run: python scripts/fetch_engines.py
 
+      # --require-engines: no release if a test is skipped because an engine is missing.
       - name: Tests
-        run: python -m pytest -q
+        run: python -m pytest -q --require-engines
 
       - name: Ensure Inno Setup 6
         run: |
@@ -113,21 +118,54 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # The published Setup of an earlier version is updated to the new one, as the in-app updater does it.
-      # The runner is thrown away afterwards, so the test may install and uninstall here.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes-${{ env.VERSION }}
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+          retention-days: 14
+
+  # The published Setup of earlier versions is updated to the new one, as the in-app updater does it.
+  # The runners are thrown away afterwards, so the test may install and uninstall here.
+  update-test:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # last version named "Multimedia Auto Tool"
+          - from: "1.0.3"
+            sha256: "a0aa217a2ad0daf83d674f7da06fc9350286d9fb7ad9f4cadea714f1877ba9ee"
+          # The version before this release, which most users have: change it with every release
+          # (tests/test_release_gate.py fails if it is too old). SHA-256 of its published Setup.
+          - from: "1.1.1"
+            sha256: "dfd05f8260277e7058e4ff2cc54c056398722811d55f5c45224d32372890424b"
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: multimedia-auto-tool-${{ env.VERSION }}
+          path: dist
+
       - name: Download the published Setup to update from
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "v$env:UPDATE_FROM" --repo "${{ github.repository }}" --pattern "Multimedia-Auto-Tool-Setup-$env:UPDATE_FROM.exe" --dir "$env:RUNNER_TEMP\published"
-          if ($LASTEXITCODE -ne 0) { throw "cannot download Setup $env:UPDATE_FROM" }
+          gh release download "v${{ matrix.from }}" --repo "${{ github.repository }}" --pattern "Multimedia-Auto-Tool-Setup-${{ matrix.from }}.exe" --dir "$env:RUNNER_TEMP\published"
+          if ($LASTEXITCODE -ne 0) { throw "cannot download Setup ${{ matrix.from }}" }
 
       - name: Update test (no release if it fails)
         shell: powershell  # the script is written for Windows PowerShell 5.1
         run: |
           & .\scripts\test_upgrade.ps1 `
-            -OldSetup "$env:RUNNER_TEMP\published\Multimedia-Auto-Tool-Setup-$env:UPDATE_FROM.exe" `
-            -OldSha256 $env:UPDATE_FROM_SHA256 `
+            -OldSetup "$env:RUNNER_TEMP\published\Multimedia-Auto-Tool-Setup-${{ matrix.from }}.exe" `
+            -OldSha256 "${{ matrix.sha256 }}" `
             -NewSetup "dist\Multimedia-Auto-Tool-Setup-$env:VERSION.exe" `
             -OutDir "$env:RUNNER_TEMP\update-test"
           if ($LASTEXITCODE -ne 0) { throw "the update test failed, see its list above and the artifact update-test" }
@@ -135,15 +173,46 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: update-test-${{ env.VERSION }}
+          name: update-test-${{ env.VERSION }}-from-${{ matrix.from }}
           path: ${{ runner.temp }}/update-test
           if-no-files-found: ignore
           retention-days: 14
 
+  publish:
+    needs: [build, update-test]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: multimedia-auto-tool-${{ env.VERSION }}
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes-${{ env.VERSION }}
+          path: ${{ runner.temp }}
+
+      - name: Files are the ones of the build
+        run: |
+          $sums = @(Get-ChildItem dist -Filter "*.sha256")
+          if ($sums.Count -ne 3) { throw "expected 3 .sha256 files, found $($sums.Count)" }
+          foreach ($sum in $sums) {
+            $expected, $name = (Get-Content -Raw $sum.FullName).Trim() -split "\s+", 2
+            if ((Get-FileHash "dist\$name" -Algorithm SHA256).Hash -ne $expected) { throw "wrong checksum: $name" }
+            Write-Host "$expected  $name"
+          }
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $tag = "${{ github.ref_name }}"
           $files = Get-ChildItem dist | Where-Object { $_.Name -like "Multimedia-Auto-Tool-*" -or $_.Name -like "ffmpeg-source-*" } |
