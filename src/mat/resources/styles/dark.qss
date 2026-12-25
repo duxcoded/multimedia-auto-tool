@@ -34,6 +34,7 @@
 @warning_fg: #f2c27a;
 @danger_bg: #3d2224;
 @danger_border: #6e3a3d;
+@danger_fg: #ee7777;
 @lossless: #4fd1c1;
 @lossless_bg: #173a37;
 @hires: #f3cd5c;

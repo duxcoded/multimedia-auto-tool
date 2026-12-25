@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import dataclasses
+import re
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QScrollArea, QWidget
 
 from fakes import FakeBackend, make_media_info
-from fakes.fake_core import HwCaps
+from fakes.fake_core import HwCaps, make_pick
 from mat import app as mat_app
-from mat.core import i18n, settings, theme
+from mat.core import i18n, pagepick, settings, theme
 from mat.ui.backend import set_backend
 from mat.ui.widgets.common import combo_value, set_combo_value
 from mat.ui.widgets.job_row import JobRow
@@ -1012,7 +1015,7 @@ def test_v102_login_error_names_the_platform_everywhere(win: QWidget, fake: Fake
     expected = i18n.tr("error.login_required_platform", platform="Instagram")
     assert "Instagram" in expected and "{platform}" not in expected
 
-    def probe(url: str, playlist: bool = False, cookies_file: str = "", timeout: float = 60.0) -> None:
+    def probe(url: str, **_kw) -> None:  # noqa: ANN003
         raise DownloadError("error.login_required_platform", "ERROR: login", platform="Instagram")
 
     original = fake._fake_modules["downloader"].probe  # noqa: SLF001
@@ -1341,3 +1344,846 @@ def test_v103_disk_full_while_converting_is_not_a_failed_download(win):
         q.fail(jid, "error.disk_full", "No space left on device")
         pump(150)
         assert expected in [t.text for t in Toast.active(win)]
+
+
+# ---- 1.2.0: several videos found on a page ---------------------------------------------------------------
+
+PAGE = "https://films.example/watch/1"
+
+
+def _page(fake: FakeBackend, *picks: object, url: str = PAGE) -> None:
+    fake.media[url] = make_media_info(url, title="The page", thumbnail_url="https://films.example/poster.jpg",
+                                      duration=None, available_heights=(), picks=picks)
+
+
+def _analyzed(win: QWidget, fake: FakeBackend, *picks: object, text: str = PAGE) -> QWidget:
+    dp = win.download_page
+    _page(fake, *picks, url=text.split()[0])
+    dp.url_edit.setPlainText(text)
+    dp.btn_analyze.click()
+    assert wait_until(lambda: not dp._probing() and bool(dp._picks_url))  # noqa: SLF001
+    pump()
+    return dp
+
+
+def test_v120_list_replaces_the_preview_and_each_choice_is_a_job(win: QWidget, fake: FakeBackend,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    from mat.ui.widgets import thumbnail
+
+    asked: list[str] = []
+    monkeypatch.setattr(thumbnail.ThumbnailLoader, "request", lambda _self, url: asked.append(url))
+    picks = [make_pick(1), make_pick(2, own_url="https://player.example/v/2"), make_pick(3, suspected=True)]
+    win.download_page.chk_playlist.setChecked(True)
+    dp = _analyzed(win, fake, *picks)
+    assert dp.pick_list.isVisibleTo(dp) and not dp.preview.isVisibleTo(dp)
+    assert dp.btn_download.text() == "Download 1 video"
+    dp.pick_list.rows()[1].click()
+    assert dp.btn_download.text() == "Download 2 videos"
+    dp.btn_download.click()
+    pump()
+    added = dp._queue.added  # noqa: SLF001
+    assert [(o.url, o.pick, o.pick_url) for o in added] == [
+        (PAGE, picks[0].key, ""), (PAGE, picks[1].key, "https://player.example/v/2")]
+    assert not any(o.playlist or o.subtitles or o.embed_thumbnail for o in added)
+    assert {r.title_label.full_text() for r in dp.queue_panel.rows()} == {"Film 1", "Film 2"}
+    assert not dp.pick_list.isVisibleTo(dp) and dp.preview.isVisibleTo(dp)  # the link left the box
+    assert dp.btn_download.text() == "Download" and dp.btn_download.isEnabled()
+    assert asked == []  # neither the page's poster nor the pictures of the videos are fetched
+
+
+def test_v120_single_video_has_no_list_but_downloads_by_key(win: QWidget, fake: FakeBackend) -> None:
+    dp = _analyzed(win, fake, make_pick(1, title="Only film"))
+    assert not dp.pick_list.isVisibleTo(dp) and dp.preview.isVisibleTo(dp)
+    assert dp.preview_stack.currentIndex() == 1 and dp.preview_title.full_text() == "Only film"
+    assert "1:30:00" in dp.preview_duration.text() and "1920×1080" in dp.preview_duration.text()
+    dp.btn_download.click()
+    pump()
+    assert [o.pick for o in dp._queue.added] == [make_pick(1).key]  # noqa: SLF001
+
+
+def test_v120_only_suspected_video_is_listed_with_a_warning(win: QWidget, fake: FakeBackend) -> None:
+    dp = _analyzed(win, fake, make_pick(1, suspected=True, duration=15.0))
+    assert dp.pick_list.isVisibleTo(dp) and len(dp.pick_list.rows()) == 1
+    assert dp.pick_list.warning.isVisibleTo(dp)
+    assert dp.pick_list.warning.text.text() == i18n.tr("download.pick_only_ads")
+
+
+def test_v120_nothing_chosen_disables_download(win: QWidget, fake: FakeBackend) -> None:
+    dp = _analyzed(win, fake, make_pick(1), make_pick(2))
+    dp.pick_list.rows()[0].click()
+    assert not dp.btn_download.isEnabled()
+    assert dp.footer_hint.text() == i18n.tr("download.pick_choose_one")
+    i18n.translator().load("vi")  # neither a language switch nor an engine check may enable it
+    dp._refresh_readiness()  # noqa: SLF001
+    assert not dp.btn_download.isEnabled()
+    i18n.translator().load("en")
+    dp.pick_list.rows()[1].click()
+    assert dp.btn_download.isEnabled()
+    dp.url_edit.setPlainText("https://films.example/other")
+    assert dp.btn_download.isEnabled() and dp.btn_download.text() == "Download"
+
+    dp = _analyzed(win, fake, make_pick(1, live=True), make_pick(2, drm=True))
+    assert not dp.btn_download.isEnabled()
+    assert dp.footer_hint.text() == i18n.tr("download.pick_none_available")
+
+
+def test_v120_other_links_keep_their_own_options(win: QWidget, fake: FakeBackend) -> None:
+    others = ["https://vimeo.com/76979871", "https://films.example/watch/2"]
+    dp = win.download_page
+    dp.chk_subtitles.setChecked(True)
+    dp.chk_thumbnail.setChecked(True)
+    _analyzed(win, fake, make_pick(1), make_pick(2), text="\n".join([PAGE, *others]))
+    assert dp.chk_subtitles.isEnabled() and dp.chk_subtitles.isChecked()
+    dp.pick_list.rows()[1].click()
+    assert dp.btn_download.text() == "Download 4 items"
+    dp.btn_download.click()
+    pump()
+    added = dp._queue.added  # noqa: SLF001
+    assert [(o.url, o.pick) for o in added] == [(PAGE, make_pick(1).key), (PAGE, make_pick(2).key),
+                                                (others[0], ""), (others[1], "")]
+    assert [o.subtitles for o in added] == [False, False, True, True]
+    assert [o.embed_thumbnail for o in added] == [False, False, True, True]
+
+
+def test_v120_subtitles_and_thumbnail_are_off_but_not_forgotten(win: QWidget, fake: FakeBackend) -> None:
+    dp = win.download_page
+    dp.chk_subtitles.setChecked(True)
+    dp.chk_thumbnail.setChecked(True)
+    _analyzed(win, fake, make_pick(1), make_pick(2))
+    boxes = (dp.chk_subtitles, dp.chk_thumbnail)
+    assert not any(b.isEnabled() or b.isChecked() for b in boxes)
+    assert all(b.toolTip() == b.accessibleDescription() == i18n.tr("download.pick_no_extras") for b in boxes)
+    set_combo_value(dp.quality, "720")  # saves every option
+    assert _saved().download_quality == "720"
+    assert _saved().download_subtitles is True and _saved().embed_thumbnail is True
+    dp.url_edit.clear()
+    assert all(b.isEnabled() and b.isChecked() and not b.toolTip() for b in boxes)
+    assert _saved().download_subtitles is True and _saved().embed_thumbnail is True
+
+
+def test_v120_list_goes_with_its_link(win: QWidget, fake: FakeBackend) -> None:
+    from PySide6.QtGui import QGuiApplication
+
+    dp = _analyzed(win, fake, make_pick(1), make_pick(2))
+    dp.pick_list.rows()[1].click()
+    QGuiApplication.clipboard().setText("https://vimeo.com/76979871")
+    dp.btn_paste.click()  # one more link: the choice stays
+    assert dp.pick_list.isVisibleTo(dp) and len(dp.pick_list.selected()) == 2
+    dp.url_edit.setPlainText(PAGE + "2")  # the link was edited
+    assert not dp.pick_list.isVisibleTo(dp) and dp.pick_list.rows() == [] and dp.preview.isVisibleTo(dp)
+    dp.btn_download.click()
+    pump()
+    assert [(o.url, o.pick) for o in dp._queue.added] == [(PAGE + "2", "")]  # noqa: SLF001
+
+
+def test_v120_new_analysis_removes_the_old_list_at_once(win: QWidget, fake: FakeBackend) -> None:
+    dp = _analyzed(win, fake, make_pick(1), make_pick(2))
+    second = "https://films.example/watch/2"
+    _page(fake, make_pick(7), make_pick(8), make_pick(9), url=second)
+    fake.scan_gate.clear()
+    try:
+        dp.url_edit.setPlainText(f"{second}\n{PAGE}")  # the old link is still in the box
+        dp.btn_analyze.click()
+        assert not dp.pick_list.isVisibleTo(dp) and dp.pick_list.rows() == []
+        assert wait_until(lambda: _shown(dp.analyze_status) == i18n.tr("download.status.scanning"))
+        assert dp.preview_empty.text() == i18n.tr("download.scanning_hint")
+        i18n.translator().load("vi")
+        assert _shown(dp.analyze_status) == "Đang tìm video trong trang..."
+        i18n.translator().load("en")
+    finally:
+        fake.scan_gate.set()
+    assert wait_until(lambda: len(dp.pick_list.rows()) == 3)
+    assert dp.preview_empty.text() == i18n.tr("download.preview_empty")
+
+
+def test_v120_cancel_while_scanning(win: QWidget, fake: FakeBackend) -> None:
+    dp = win.download_page
+    win.activateWindow()
+    _page(fake, make_pick(1), make_pick(2))
+    dp.url_edit.setPlainText(PAGE)
+    dp.btn_analyze.setFocus()
+    fake.scan_gate.clear()
+    try:
+        dp.btn_analyze.click()
+        assert win.focusWidget() is dp.btn_cancel and not dp.btn_analyze.isVisibleTo(dp)
+        assert wait_until(lambda: _shown(dp.analyze_status) == i18n.tr("download.status.scanning"))
+        dp.btn_cancel.click()
+        assert win.focusWidget() is dp.btn_analyze and not dp.btn_cancel.isVisibleTo(dp)
+        assert not dp.spinner.spinning and _shown(dp.analyze_status) == i18n.tr("error.cancelled")
+        # another link right away, while the first probe is still winding down
+        other = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+        fake.media[other] = make_media_info(other, title="Big Buck Bunny")
+        dp.url_edit.setPlainText(f"{PAGE}\n{other}")
+        dp.url_edit.setPlainText(f"{other}\n{PAGE}")
+        dp.btn_analyze.click()
+        assert wait_until(lambda: _shown(dp.preview_title) == "Big Buck Bunny")
+    finally:
+        fake.scan_gate.set()
+    assert wait_until(lambda: fake.probe_cancelled == [PAGE])
+    pump()
+    assert not dp.pick_list.isVisibleTo(dp) and _shown(dp.preview_title) == "Big Buck Bunny"
+    assert dp.analyze_status.property("status") != "error"
+
+
+def test_v120_late_result_of_a_cancelled_probe_is_ignored(win: QWidget, fake: FakeBackend) -> None:
+    """The core may have its answer at the very moment it is told to stop: it comes after the user moved on."""
+    import threading
+
+    gate = threading.Event()
+    _page(fake, make_pick(1), make_pick(2))
+
+    def probe(url: str, **_kw) -> object:  # noqa: ANN003
+        gate.wait(10)
+        return fake.media[url]
+
+    fake.module("downloader").probe = probe
+    dp = win.download_page
+    dp.url_edit.setPlainText(PAGE)
+    dp.btn_analyze.click()
+    task = dp._probe_task  # noqa: SLF001
+    dp.btn_cancel.click()
+    gate.set()
+    assert wait_until(lambda: not task.running)
+    pump()
+    assert not dp.pick_list.isVisibleTo(dp) and _shown(dp.analyze_status) == i18n.tr("error.cancelled")
+
+    gate.clear()  # not cancelled, but the link was replaced while it ran
+    dp.btn_analyze.click()
+    dp.url_edit.setPlainText("https://vimeo.com/76979871")
+    gate.set()
+    assert wait_until(lambda: not dp._probing())  # noqa: SLF001
+    pump()
+    assert not dp.pick_list.isVisibleTo(dp) and dp.btn_download.isEnabled()
+
+
+@pytest.mark.parametrize("lang", ["en", "vi"])
+def test_v120_nothing_can_be_chosen(win: QWidget, fake: FakeBackend, lang: str) -> None:
+    i18n.translator().load(lang)
+    try:
+        dp = _analyzed(win, fake, make_pick(1, many=True))
+        assert dp.pick_list.isVisibleTo(dp) and not dp.preview.isVisibleTo(dp)
+        assert not dp.btn_download.isEnabled() and dp.footer_hint.text() == i18n.tr("download.pick_none_available")
+        text = i18n.tr("error.pick_required").lower()  # also used when every video is locked
+        assert not re.search(r"\bads?\b|quảng cáo", text)
+    finally:
+        i18n.translator().load("en")
+
+
+PATH = r"D:\Videos\Film.mp4"
+
+
+def _notice(dp: QWidget) -> str:
+    return dp.notice.text.text() if dp.notice.isVisibleTo(dp) else ""
+
+
+@pytest.mark.parametrize("lang", ["en", "vi"])
+def test_v120_not_scanned_notice(win: QWidget, fake: FakeBackend, lang: str) -> None:
+    dp = win.download_page
+    key = "download.notice_not_scanned"
+    i18n.translator().load(lang)
+    try:
+        fake.media[PAGE] = make_media_info(PAGE, title="<b>Film</b>", ticket="matpick:gen:x:" + PAGE, notice=key)
+        dp.url_edit.setPlainText(PAGE)
+        dp.btn_analyze.click()
+        assert wait_until(lambda: _notice(dp) == i18n.tr(key))
+        assert dp.preview.isVisibleTo(dp) and dp.preview_stack.currentIndex() == 1
+        assert not dp.notice.button.isVisibleTo(dp) and dp.btn_download.isEnabled()
+        assert dp.chk_subtitles.isEnabled() and dp.chk_thumbnail.isEnabled()
+        assert not [w for w in win.findChildren(QLabel) if "matpick:" in w.text() + w.toolTip()]
+        i18n.translator().load("en" if lang == "vi" else "vi")
+        assert _notice(dp) == i18n.tr(key)
+        dp.url_edit.setPlainText(PAGE + "\nhttps://vimeo.com/76979871")
+        assert _notice(dp)
+        dp.url_edit.setPlainText("https://vimeo.com/76979871")
+        assert not _notice(dp)
+    finally:
+        i18n.translator().load("en")
+
+
+def test_v120_ticket_is_copied(win: QWidget, fake: FakeBackend) -> None:
+    dp = win.download_page
+    other = "https://vimeo.com/76979871"
+    ticket = "matpick:gen:0123456789ab-1-5000:" + PAGE
+    fake.media[PAGE] = make_media_info(PAGE, ticket=ticket, notice="download.notice_not_scanned")
+
+    def analyze_and_add(text: str) -> list[tuple[str, str, str]]:
+        dp._queue.added.clear()  # noqa: SLF001
+        dp.url_edit.setPlainText(text)
+        dp.btn_analyze.click()
+        assert wait_until(lambda: dp._probe_task is None)  # noqa: SLF001
+        dp.btn_download.click()
+        pump()
+        return [(o.url, o.pick, o.ticket) for o in dp._queue.added]  # noqa: SLF001
+
+    assert analyze_and_add(f"{PAGE}\n{other}") == [(PAGE, "", ticket), (other, "", "")]
+    dp._queue.added.clear()  # noqa: SLF001
+    dp.url_edit.setPlainText(PAGE)  # pasted again later, not analyzed: the warning is not on the screen any more
+    dp.btn_download.click()
+    pump()
+    assert [o.ticket for o in dp._queue.added] == [""]  # noqa: SLF001
+
+    fake.probe_error = "error.timeout"  # analyzed again without success: the old ticket is void
+    dp.url_edit.setPlainText(PAGE)
+    dp._tickets[PAGE] = ticket  # noqa: SLF001
+    assert analyze_and_add(PAGE) == [(PAGE, "", "")]
+    fake.probe_error = None
+
+    _page(fake, make_pick(1), make_pick(2))  # a chosen video never carries a ticket
+    fake.media[PAGE] = dataclasses.replace(fake.media[PAGE], ticket="plain")
+    assert analyze_and_add(PAGE) == [(PAGE, make_pick(1).key, "")]
+
+
+@pytest.mark.parametrize("info", [
+    {"picks": (make_pick(1), make_pick(2))}, {"picks": (make_pick(1),)}, {"ticket": "matpick:gen:5:x:" + PAGE},
+    {"ticket": "plain", "notice": "download.notice_not_scanned"}], ids=["list", "one video", "ticket", "warning"])
+@pytest.mark.parametrize("when", ["after", "meanwhile"])
+def test_v120_other_playlist_choice_voids_the_analysis(win: QWidget, fake: FakeBackend, info: dict, when: str) -> None:
+    dp = win.download_page
+    fake.media[PAGE] = make_media_info(PAGE, **info)
+    dp.url_edit.setPlainText(PAGE)
+    fake.probe_delay = 0.3 if when == "meanwhile" else 0
+    dp.btn_analyze.click()
+    if when == "after":
+        assert wait_until(lambda: not dp._probing())  # noqa: SLF001
+        assert dp._picks_url or dp.preview_stack.currentIndex() == 1  # noqa: SLF001
+    dp.chk_playlist.click()
+    assert wait_until(lambda: not dp._probing())  # noqa: SLF001
+    pump()
+    assert not dp.pick_list.isVisibleTo(dp) and not dp.pick_list.rows() and not _notice(dp)
+    assert dp.preview.isVisibleTo(dp) and dp.preview_stack.currentIndex() == 0  # "press Analyze"
+    assert dp.btn_download.isEnabled() and dp.btn_download.text() == i18n.tr("download.btn_download")
+    dp.btn_download.click()
+    pump()
+    assert [(o.pick, o.ticket, o.playlist) for o in dp._queue.added] == [("", "", True)]  # noqa: SLF001
+
+
+def test_v120_other_playlist_choice_keeps_an_ordinary_preview(win: QWidget, fake: FakeBackend) -> None:
+    dp = win.download_page
+    fake.media[PAGE] = make_media_info(PAGE, ticket="plain")
+    dp.url_edit.setPlainText(PAGE)
+    dp.btn_analyze.click()
+    assert wait_until(lambda: dp.preview_stack.currentIndex() == 1)
+    dp.chk_playlist.click()
+    assert dp.preview_stack.currentIndex() == 1 and not dp._tickets  # noqa: SLF001
+
+
+@pytest.mark.parametrize("text", ["", "https://vimeo.com/76979871"])
+@pytest.mark.parametrize("error", [None, "error.timeout", "error.no_video_on_page"])
+def test_v120_nothing_is_said_about_a_link_that_is_gone(win: QWidget, fake: FakeBackend, text: str,
+                                                        error: str | None) -> None:
+    from mat.ui.widgets.toast import Toast
+
+    dp = win.download_page
+    fake.probe_delay, fake.probe_error = 0.3, error
+    dp.url_edit.setPlainText("https://www.youtube.com/watch?v=aqz-KE-bpKQ")
+    dp.btn_analyze.click()
+    dp.url_edit.setPlainText(text)
+    assert wait_until(lambda: not dp._probing())  # noqa: SLF001
+    pump()
+    assert dp.preview_stack.currentIndex() == 0 and not dp.preview_title.text()
+    assert not _shown(dp.analyze_status) and not _notice(dp) and not Toast.active(win)
+
+
+def test_v120_videos_of_every_kind_download_together(win: QWidget, fake: FakeBackend) -> None:
+    """Files of the page and videos that only the first pass saw: each job gets its own video."""
+    own, ticket = "https://player.example/v/9", "matpick:gen:0123456789ab-1-5000:" + PAGE
+    picks = [make_pick(1), make_pick(2, own_url=own), make_pick(3, own_url=ticket, first_pass="rest"),
+             make_pick(4, kind="embed")]
+    dp = _analyzed(win, fake, *picks)
+    for row in dp.pick_list.rows()[1:]:
+        row.click()
+    dp.btn_download.click()
+    pump()
+    options = dp._queue.added  # noqa: SLF001
+    assert [(o.pick, o.pick_url, o.ticket) for o in options] == [(p.key, p.own_url, "") for p in picks]
+    links = [pagepick.source(o.url, o.pick, o.pick_url, o.ticket).link for o in options]  # what the core makes of it
+    assert links == [f"matpick:get:{picks[0].key}:{PAGE}", f"matpick:own:{picks[1].key}:{own}", f"matpick:gen:{PAGE}",
+                     f"matpick:get:{picks[3].key}:{PAGE}"]
+    titles = [dp.queue_panel.row(j).title_label.full_text() for j in dp._queue.job_map]  # noqa: SLF001
+    assert titles == ["Film 1", "Film 2", "Film 3", "Film 4"]
+
+
+@pytest.mark.parametrize(("lang", "found", "five", "button", "chosen", "items"), [
+    ("en", "7 videos found", "5 videos", "Download 6 videos", "6 selected", "Download 3 items"),
+    ("vi", "Tìm thấy 7 video", "5 video", "Tải 6 video", "Đã chọn 6", "Tải 3 mục")])
+def test_v120_row_of_several_videos_says_how_many(win: QWidget, fake: FakeBackend, lang: str, found: str, five: str,
+                                                  button: str, chosen: str, items: str) -> None:
+    i18n.translator().load(lang)
+    try:
+        group = make_pick(2, count=5, first_pass="rest", own_url="matpick:gen:0123456789ab-5-:" + PAGE)
+        dp = _analyzed(win, fake, make_pick(1), group, make_pick(3))
+        box = dp.pick_list
+        row = box.rows()[1]
+        row.click()
+        assert box.title.text().startswith(found)
+        assert row.meta_label.full_text() == f"{five}  ·  video.example.com" and five in row.accessibleName()
+        assert "1:30:00" not in row.accessibleName() and "film-2" not in row.toolTip()  # true for one of them only
+        assert dp.btn_download.text() == button and box.count_label.text() == chosen
+        box.retranslate()
+        assert box.count_label.text() == chosen
+        dp.url_edit.setPlainText(f"{PAGE}\nhttps://vimeo.com/76979871")
+        assert dp.btn_download.text() == items  # links and rows: what goes into the queue
+        dp.url_edit.setPlainText(PAGE)
+
+        dp = _analyzed(win, fake, group)  # nothing to choose: the preview says it
+        assert not box.isVisibleTo(dp) and dp.preview_duration.text() == five
+        assert dp.btn_download.text() == button.replace("6", "5")
+    finally:
+        i18n.translator().load("en")
+
+
+def test_v120_failed_job_does_not_hide_the_warning(win: QWidget, fake: FakeBackend) -> None:
+    dp = _analyzed(win, fake, make_pick(1), make_pick(2))
+    dp.btn_download.click()
+    pump()
+    job_id = dp._queue.last_id()  # noqa: SLF001
+    fake.media[PAGE] = make_media_info(PAGE, ticket="plain", notice="download.notice_not_scanned")
+    dp.url_edit.setPlainText(PAGE)
+    dp.btn_analyze.click()
+    assert wait_until(lambda: bool(_notice(dp)))
+    dp._queue.start(job_id)  # noqa: SLF001
+    dp._queue.fail(job_id, "error.pick_gone", "ERROR: gone")  # noqa: SLF001
+    pump()
+    assert _notice(dp) == i18n.tr("download.notice_not_scanned")
+
+
+def test_v120_finished_row_keeps_what_the_job_said(win: QWidget, fake: FakeBackend) -> None:
+    key = "download.status.done_not_scanned"
+    dp = win.download_page
+    dp.url_edit.setPlainText(PAGE)
+    dp.btn_download.click()
+    pump()
+    q = dp._queue  # noqa: SLF001
+    job_id = q.last_id()
+    q.start(job_id)
+    q.emit_status(job_id, key)
+    q.finish(job_id, PATH)
+    pump()
+    row = dp.queue_panel.row(job_id)
+    for lang in ("vi", "en"):
+        i18n.translator().load(lang)
+        assert row.meta_label.full_text() == f"{i18n.tr(key)}  ·  {PATH}"
+        assert row.state_label.text() == i18n.tr("common.status.done")
+
+
+@pytest.mark.parametrize(("key", "texts"), [
+    ("download.status.partial", {"vi": "Đã tải 18 trên 20 mục, các mục còn lại không tải được",
+                                 "en": "Downloaded 18 of 20 items; the rest could not be downloaded"}),
+    ("download.status.partial_not_scanned", {
+        "vi": "Đã tải 18 trên 20 mục. Không quét được trang nên trong đó có thể có quảng cáo",
+        "en": "Downloaded 18 of 20 items. The page could not be scanned, so some of them may be ads"})])
+def test_v120_list_with_missing_items_does_not_look_done(win: QWidget, fake: FakeBackend, key: str, texts: dict) -> None:
+    from mat.ui.widgets.toast import Toast
+
+    dp = win.download_page
+    rows = []
+    for last in (key, "download.status.done"):
+        dp.url_edit.setPlainText(PAGE)
+        dp.btn_download.click()
+        pump()
+        q = dp._queue  # noqa: SLF001
+        job_id = q.last_id()
+        q.start(job_id)
+        q.job_map[job_id].error_params = {"done": 18, "total": 20, "count": 2} if last == key else {}
+        q.emit_status(job_id, last)
+        q.finish(job_id, PATH)
+        pump()
+        rows.append(dp.queue_panel.row(job_id))
+    partial, whole = rows
+    ended = [(t.level, t.text) for t in Toast.active(win) if t.text in (texts["en"], "Downloaded: Film.mp4")]
+    assert ended == [("warning", texts["en"]), ("success", "Downloaded: Film.mp4")]
+    color = lambda row: row.state_label.palette().color(row.state_label.foregroundRole())  # noqa: E731
+    for lang in ("vi", "en", "vi"):  # changed while the row is there: the numbers stay
+        i18n.translator().load(lang)
+        pump()
+        assert partial.meta_label.full_text() == f"{texts[lang]}  ·  {PATH}"
+        assert whole.meta_label.full_text() == PATH
+        assert partial.state_label.text() == {"vi": "Xong một phần", "en": "Partly done"}[lang]
+        assert whole.state_label.text() == i18n.tr("common.status.done")
+    for effective in ("light", "dark"):
+        theme.apply(effective)
+        pump()
+        assert color(partial).name() == theme.manager().color("warning_fg").name() != color(whole).name()
+    assert partial.bar.property("state") == "paused" and whole.bar.property("state") == "done"
+    assert partial.state == "done"  # for the queue it is a finished job: it can be cleared, not cancelled
+
+
+def test_v120_out_of_memory_is_shown_in_full(win: QWidget, fake: FakeBackend) -> None:
+    from fakes.fake_core import DownloadError
+
+    def probe(url: str, **_kw) -> None:  # noqa: ANN003
+        raise DownloadError("error.out_of_memory", "MemoryError")
+
+    fake.module("downloader").probe = probe
+    dp = win.download_page
+    dp.url_edit.setPlainText("https://films.example/1")
+    dp.btn_analyze.click()
+    assert wait_until(lambda: _notice(dp) == i18n.tr("error.out_of_memory"))
+    assert not dp.analyze_status.full_text()
+
+
+def test_v120_finished_row_without_a_note_shows_the_path_only(win: QWidget, fake: FakeBackend) -> None:
+    dp = win.download_page
+    dp.url_edit.setPlainText(PAGE)
+    dp.btn_download.click()
+    pump()
+    q = dp._queue  # noqa: SLF001
+    job_id = q.last_id()
+    q.start(job_id)
+    for key in ("download.status.converting_h264", "download.status.done"):
+        q.emit_status(job_id, key)
+    q.finish(job_id, "Film.mp4")
+    pump()
+    assert dp.queue_panel.row(job_id).meta_label.full_text() == "Film.mp4"
+
+
+def test_v120_download_without_analyzing_leaves_the_choice_to_the_core(win: QWidget, fake: FakeBackend) -> None:
+    dp = win.download_page
+    _page(fake, make_pick(1), make_pick(2))
+    dp.url_edit.setPlainText(f"{PAGE}\nhttps://vimeo.com/76979871")
+    dp.btn_download.click()
+    pump()
+    assert [o.pick for o in dp._queue.added] == ["", ""]  # noqa: SLF001
+
+
+@pytest.mark.parametrize("lang", ["en", "vi"])
+@pytest.mark.parametrize("key", ["error.no_video_on_page", "error.scan_unsafe", "error.bot_check_page"])
+def test_v120_long_errors_are_shown_in_full(win: QWidget, fake: FakeBackend, key: str, lang: str) -> None:
+    dp = win.download_page
+    i18n.translator().load(lang)
+    try:
+        fake.probe_error = key
+        dp.url_edit.setPlainText(PAGE)
+        dp.btn_analyze.click()
+        assert wait_until(lambda: dp.notice.isVisibleTo(dp))
+        assert dp.notice.text.text() == i18n.tr(key) != key and not dp.notice.button.isVisibleTo(dp)
+        assert _shown(dp.analyze_status) == ""  # said once, in the notice
+        i18n.translator().load("en" if lang == "vi" else "vi")
+        assert dp.notice.text.text() == i18n.tr(key)
+        dp.url_edit.setPlainText("https://vimeo.com/76979871")  # about a link that is gone
+        assert not dp.notice.isVisibleTo(dp)
+    finally:
+        i18n.translator().load("en")
+
+
+@pytest.mark.parametrize("key", ["error.pick_gone", "error.pick_required"])
+@pytest.mark.parametrize("from_row", [False, True])
+def test_v120_analyze_again_after_a_failed_job(win: QWidget, fake: FakeBackend, key: str, from_row: bool) -> None:
+    dp = _analyzed(win, fake, make_pick(1), make_pick(2))
+    dp.btn_download.click()
+    pump()
+    q = dp._queue  # noqa: SLF001
+    job_id = q.last_id()
+    q.start(job_id)
+    q.fail(job_id, key, "ERROR: gone")
+    pump()
+    row = dp.queue_panel.row(job_id)
+    again = i18n.tr("download.btn_analyze_again")
+    assert dp.notice.text.text() == i18n.tr(key) and dp.notice.button.text() == again
+    assert row.btn_retry.toolTip() == again
+    dp.url_edit.setPlainText("https://vimeo.com/76979871")  # typed meanwhile: stays
+    assert dp.notice.isVisibleTo(dp)
+    (row.btn_retry if from_row else dp.notice.button).click()
+    assert wait_until(lambda: dp.pick_list.isVisibleTo(dp))
+    assert dp._urls() == [PAGE, "https://vimeo.com/76979871"]  # noqa: SLF001
+    assert not dp.notice.isVisibleTo(dp) and len(q.added) == 1  # nothing downloaded by itself
+
+
+def test_v120_page_texts_are_plain_everywhere(win: QWidget, fake: FakeBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PySide6.QtCore import Qt
+
+    from mat.ui.widgets.job_row import LogDialog
+
+    evil = '<img src="file:///C:/Windows/win.ini">' + " long title" * 40
+    dp = _analyzed(win, fake, make_pick(1, title=evil, host="h\u00f6st.example"))
+    for label in (dp.preview_title, dp.preview_uploader):
+        assert label.textFormat() == Qt.TextFormat.PlainText and "<img" not in label.toolTip()
+    assert dp.preview_title.toolTip() and dp.preview_uploader.full_text().isascii()
+    dp.btn_download.click()
+    pump()
+    row = dp.queue_panel.rows()[0]
+    assert row.title_label.full_text() == evil.strip()
+    assert row.title_label.textFormat() == Qt.TextFormat.PlainText
+    assert row.title_label.toolTip() and "<img" not in row.title_label.toolTip()
+
+    shown: list[LogDialog] = []
+    monkeypatch.setattr(LogDialog, "exec", lambda self: shown.append(self))
+    dp._queue.fail(row.job_id, "error.network", "ERROR: x")  # noqa: SLF001
+    pump()
+    row.btn_details.click()
+    assert shown and all(w.textFormat() == Qt.TextFormat.PlainText for w in shown[0].findChildren(QLabel))
+    shown[0].deleteLater()
+
+
+def test_v120_keyboard_only(win: QWidget, fake: FakeBackend) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    dp = win.download_page
+    win.activateWindow()
+    _page(fake, *(make_pick(n) for n in range(1, 31)))
+    dp.url_edit.setPlainText(PAGE)
+    dp.btn_analyze.setFocus()
+    QTest.keyClick(dp.btn_analyze, Qt.Key.Key_Space)
+    assert wait_until(lambda: dp.pick_list.isVisibleTo(dp))
+    rows = dp.pick_list.rows()
+    assert win.focusWidget() is rows[0]
+    QTest.keyClick(rows[0], Qt.Key.Key_Down)
+    QTest.keyClick(rows[1], Qt.Key.Key_Space)
+    assert len(dp.pick_list.selected()) == 2
+    QTest.keyClick(rows[1], Qt.Key.Key_Tab)  # one Tab leaves the list, whatever its length
+    assert not dp.pick_list.isAncestorOf(win.focusWidget())
+    QTest.keyClick(win.focusWidget(), Qt.Key.Key_Backtab)
+    assert win.focusWidget() is rows[1]  # and comes back to the same row
+
+
+def _tab_stops(win: QWidget, start: QWidget, end: QWidget, *, back: bool = False) -> list[QWidget]:
+    """Widgets that the Tab key (Shift+Tab: *back*) goes through from *start* to *end*, both included."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    start.setFocus()
+    stops = [start]
+    while stops[-1] is not end and len(stops) < 60:
+        QTest.keyClick(stops[-1], Qt.Key.Key_Backtab if back else Qt.Key.Key_Tab)
+        stops.append(win.focusWidget())
+    return stops
+
+
+def test_v120_tab_order_is_the_order_on_screen(win: QWidget, fake: FakeBackend) -> None:
+    from PySide6.QtCore import QPoint, QRect
+
+    dp = win.download_page
+    win.activateWindow()
+    without = _tab_stops(win, dp.url_edit, dp.btn_download)
+    known = [dp.url_edit, dp.btn_paste, dp.btn_analyze, dp.quality, dp.container, dp.chk_playlist, dp.btn_download]
+    assert [w for w in without if w in known] == known
+
+    def check() -> None:
+        rows = dp.pick_list.rows()
+        stops = _tab_stops(win, dp.url_edit, dp.btn_download)
+        in_list = [w for w in stops if w in rows]
+        assert len(in_list) == 1 and stops[:4] == [dp.url_edit, dp.btn_paste, dp.btn_analyze, in_list[0]]
+        off = (dp.chk_subtitles, dp.chk_thumbnail)  # disabled while only videos of the page are chosen
+        assert stops[4:] == [w for w in without[3:] if w not in off]
+        page = dp.scroll.widget()
+        places = [QRect(w.mapTo(page, QPoint()), w.size()) for w in stops]
+        for one, following in zip(places, places[1:], strict=False):  # further down, or to the right
+            assert following.top() > one.bottom() or following.left() > one.right()
+        assert _tab_stops(win, dp.btn_download, dp.url_edit, back=True) == stops[::-1]
+
+    dp = _analyzed(win, fake, *(make_pick(n) for n in range(1, 31)))
+    check()
+    dp.pick_list.rows()[20].setFocus()
+    check()
+    try:
+        i18n.translator().load("vi")
+        theme.apply("dark")
+        pump()
+        check()
+    finally:
+        i18n.translator().load("en")
+        theme.apply("light")
+        pump()
+
+    dp.url_edit.clear()
+    assert wait_until(lambda: not dp.pick_list.isVisibleTo(dp))
+    assert _tab_stops(win, dp.url_edit, dp.btn_download) == without  # a hidden list is no stop
+    dp = _analyzed(win, fake, *(make_pick(n) for n in range(1, 8)))
+    check()
+
+
+@pytest.mark.parametrize("lang", ["en", "vi"])
+def test_v120_thirty_long_rows_fit_the_minimum_window(win: QWidget, fake: FakeBackend, lang: str) -> None:
+    i18n.translator().load(lang)
+    try:
+        win.showNormal()
+        win.resize(1000, 680)
+        picks = [make_pick(n, title="A very long title that goes on " * 10, live=n == 2, suspected=n > 25,
+                           host="cdn." * 20 + "films.example") for n in range(1, 31)]
+        dp = _analyzed(win, fake, *picks)
+        pump(150)
+        assert win.width() == 1000
+        margins = dp.scroll.widget().layout().contentsMargins()
+        room = dp.scroll.viewport().width() - margins.left() - margins.right()
+        assert dp.links_card.minimumSizeHint().width() <= room
+        for row in dp.pick_list.rows():
+            assert row.width() <= dp.pick_list.scroll.viewport().width()
+            for label in (row.ad_badge, row.lock_label):
+                if label.isVisibleTo(row):
+                    assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
+            assert row.lock_label.text() == row.lock_label.full_text()  # the reason is never cut
+        first, view = dp.pick_list.rows()[0], dp.scroll.viewport()
+        assert view.rect().contains(first.mapTo(view, first.rect().center()))  # scrolled to the list
+    finally:
+        i18n.translator().load("en")
+
+
+def test_v120_every_state_and_error_has_a_text() -> None:
+    keys = {"error.no_video_on_page", "error.pick_gone", "error.pick_required", "error.pick_live", "error.scan_unsafe",
+            "error.timeout", "error.drm_protected", "error.bot_check_page", "download.status.scanning",
+            "error.out_of_memory", "error.pick_too_long", "common.status.partial", "download.status.partial",
+            "download.status.partial_not_scanned", "download.status.done_not_scanned", "download.notice_not_scanned"}
+    for lang in ("en", "vi"):
+        i18n.translator().load(lang)
+        assert all(i18n.tr(k) != k for k in keys)
+    i18n.translator().load("en")
+
+
+# ---- names of files and videos are never rendered as HTML ------------------------------------------------
+MARKUP = '<img src="file:///C:/Windows/win.ini"><b>Film</b> & more'
+
+
+def _tooltip_shown(widget: QWidget) -> str:
+    from PySide6 import QtGui
+
+    tip = widget.toolTip()
+    if not QtGui.Qt.mightBeRichText(tip):  # lives there, not in QtCore.Qt
+        return tip
+    doc = QtGui.QTextDocument()
+    doc.setHtml(tip)
+    return doc.toPlainText()
+
+
+@pytest.mark.parametrize("kind", ["elided", "clamped", "plain"])
+def test_name_labels_show_markup_literally(win: QWidget, kind: str) -> None:
+    from PySide6.QtCore import Qt
+
+    from mat.ui.widgets.common import ClampedLabel, ElidedLabel, PlainLabel
+
+    label = {"elided": ElidedLabel, "clamped": ClampedLabel, "plain": PlainLabel}[kind](MARKUP, parent=win)
+    try:
+        assert label.textFormat() == Qt.TextFormat.PlainText
+        long = MARKUP + " and a long name" * 40
+        label.setText(long)
+        label.resize(120, 40)  # cut again: the label sets its own tooltip
+        pump()
+        if kind != "plain":
+            assert label.text() != long and label.full_text() == long
+            assert _tooltip_shown(label) == long
+        label.setToolTip(MARKUP + "\nsecond line")  # set by a page
+        assert _tooltip_shown(label) == MARKUP + "\nsecond line"
+        label.setToolTip("C:\\Videos\\Film & co.mp4")  # nothing to escape: as it is
+        assert label.toolTip() == "C:\\Videos\\Film & co.mp4"
+        label.setToolTip("")
+        assert label.toolTip() == ""
+    finally:
+        label.deleteLater()
+
+
+@pytest.mark.parametrize("kind", ["download", "convert", "merge"])
+def test_job_rows_and_details_show_markup_literally(win: QWidget, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    from PySide6.QtCore import Qt
+
+    from mat.ui.widgets.job_row import JobRow, LogDialog
+
+    shown: list[LogDialog] = []
+    monkeypatch.setattr(LogDialog, "exec", lambda self: shown.append(self))
+    row = JobRow("1", MARKUP + " long" * 60, kind, None, win)
+    try:
+        row.on_failed("error.h264_failed", MARKUP)
+        row.error_params = {"name": MARKUP}
+        row.retranslate()
+        for label in (row.title_label, row.meta_label):
+            assert label.textFormat() == Qt.TextFormat.PlainText and "<b>" in label.full_text()
+            assert "<b>" not in label.toolTip()
+        row.show_details()
+        texts = [w for w in shown[0].findChildren(QLabel) if "Film" in w.text()]
+        assert texts and all(w.textFormat() == Qt.TextFormat.PlainText for w in shown[0].findChildren(QLabel))
+        assert MARKUP in shown[0].text.toPlainText()
+    finally:
+        for dialog in shown:
+            dialog.deleteLater()
+        row.deleteLater()
+
+
+def test_no_translation_relies_on_markup() -> None:
+    """Most labels show plain text: a tag or entity in a translation would be read out as it is."""
+    import json
+
+    folder = Path(i18n.__file__).parents[1] / "resources" / "i18n"
+    for file in folder.glob("*.json"):
+        texts = json.loads(file.read_text("utf-8"))
+        assert not [k for k, v in texts.items() if re.search(r"</?[a-z][^>]*>|&#?\w+;", str(v), re.I)], file.name
+
+
+def test_no_label_guesses_the_format_of_its_text(win: QWidget) -> None:
+    """On every page: a label is plain, or asks for HTML (the link to GitHub), or only shows a picture."""
+    from PySide6.QtCore import Qt
+
+    labels = win.findChildren(QLabel)
+    guessing = [f"{type(w.parent()).__name__}/{w.objectName()}: {w.text()}" for w in labels
+                if w.textFormat() not in (Qt.TextFormat.PlainText, Qt.TextFormat.RichText) and (w.text() or w.pixmap().isNull())]
+    assert len(labels) > 80 and not guessing
+    assert [w for w in labels if w.textFormat() == Qt.TextFormat.RichText] == [win.about_page.github]
+
+
+def test_quitting_ends_a_running_analysis(win: QWidget, fake: FakeBackend) -> None:
+    dp = win.download_page
+    ended = []
+
+    def probe(url: str, cancel, **_kw) -> None:  # noqa: ANN001, ANN003
+        cancel.wait(10)
+        ended.append(cancel.is_set())
+        raise RuntimeError("stopped")
+
+    fake.module("downloader").probe = probe
+    dp.url_edit.setPlainText("https://films.example/1")
+    dp.btn_analyze.click()
+    win._quit_confirmed = True  # noqa: SLF001
+    win.close()
+    assert ended == [True]  # before close() returned: the core has deleted its copy of the cookies
+
+
+def test_v120_rows_keep_the_title_of_the_chosen_video(win: QWidget, fake: FakeBackend) -> None:
+    """A job is called like its link until yt-dlp has read the title: two videos of one page would look the same."""
+    dp = _analyzed(win, fake, make_pick(1), make_pick(2))
+    dp.pick_list.rows()[1].click()
+    dp.btn_download.click()
+    queue = dp._queue  # noqa: SLF001
+    first, second = queue.job_map
+    for job_id in (first, second):
+        queue.start(job_id)
+        queue.emit_status(job_id, "download.status.preparing")
+        queue.emit_progress(job_id, 1.0, "", "")
+    pump()
+    title = lambda job_id: dp.queue_panel.row(job_id).title_label.full_text()  # noqa: E731
+    assert [title(first), title(second)] == ["Film 1", "Film 2"]
+    queue.job_map[first].title = "Film 1, as yt-dlp calls it"
+    queue.emit_progress(first, 2.0, "", "")
+    queue.fail(second, "error.network", "ERROR: x")
+    pump()
+    assert [title(first), title(second)] == ["Film 1, as yt-dlp calls it", "Film 2"]
+
+
+@pytest.mark.parametrize("effective", ["light", "dark"])
+def test_v120_failed_analysis_is_written_in_a_readable_red(win: QWidget, fake: FakeBackend, effective: str) -> None:
+    from fakes.fake_core import DownloadError
+
+    def probe(url: str, **_kw) -> None:  # noqa: ANN003
+        raise DownloadError("error.no_video", "ERROR: x")
+
+    def luminance(color: QColor) -> float:
+        parts = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in color.getRgbF()[:3]]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+    theme.apply(effective)
+    dp = win.download_page
+    label = dp.analyze_status
+    color = lambda: label.palette().color(label.foregroundRole())  # noqa: E731
+    fake.module("downloader").probe = probe
+    dp.url_edit.setPlainText("https://films.example/1")
+    muted = color()
+    dp.btn_analyze.click()
+    assert wait_until(lambda: _shown(label) == i18n.tr("error.no_video"))
+    pump()
+    red = color()
+    assert red != muted and red.red() > 1.5 * max(red.green(), red.blue())
+    corner = label.mapTo(win, label.rect().topRight())
+    behind = win.grab().toImage().pixelColor(corner * win.devicePixelRatioF())
+    low, high = sorted((luminance(red), luminance(behind)))
+    assert (high + 0.05) / (low + 0.05) >= 4.5, (red.name(), behind.name())
+
+    dp.btn_analyze.click()  # stopped by the user: not an error
+    dp.btn_cancel.click()
+    assert _shown(label) == i18n.tr("error.cancelled") and color() == muted

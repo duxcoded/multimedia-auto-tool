@@ -492,7 +492,7 @@ QLabel#jobState { color: @fg_muted; font-weight: 600; font-size: 9pt; }
 QLabel#jobState[state="running"] { color: @accent; }
 QLabel#jobState[state="done"] { color: @success; }
 QLabel#jobState[state="failed"] { color: @danger; }
-QLabel#jobState[state="cancelled"] { color: @warning_fg; }
+QLabel#jobState[state="cancelled"], QLabel#jobState[state="partial"] { color: @warning_fg; }
 QLabel#jobMeta { color: @fg_muted; font-size: 9pt; }
 QFrame#jobRow[state="failed"] QLabel#jobMeta { color: @danger; }
 
@@ -553,3 +553,4 @@ QLabel#pathLabel { color: @fg_muted; }
 QLabel#pathLabel[status="success"] { color: @success; }
 QLabel#sliderValue, QLabel#extLabel { color: @fg_muted; }
 QLabel#hintLabel[status="warning"] { color: @warning_fg; }
+QLabel#hintLabel[status="error"] { color: @danger_fg; }

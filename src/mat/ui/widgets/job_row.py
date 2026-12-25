@@ -35,6 +35,7 @@ from mat.core.i18n import tr
 from mat.ui.merge_logic import merge_error_key
 from mat.ui.widgets.common import (
     ElidedLabel,
+    PlainLabel,
     cover_pixmap,
     placeholder_pixmap,
     reveal_file,
@@ -46,6 +47,9 @@ from mat.ui.widgets.common import (
 
 STATES = ("queued", "running", "done", "failed", "cancelled")
 FINAL_STATES = ("done", "failed", "cancelled")
+# last status of a finished job that says more than "done": shown before the path
+PARTIAL_NOTES = ("download.status.partial", "download.status.partial_not_scanned")  # some items are missing
+DONE_NOTES = (*PARTIAL_NOTES, "download.status.done_not_scanned")
 THUMB_W, THUMB_H = 72, 40
 MAX_LOG_LINES = 2000
 
@@ -98,7 +102,7 @@ class JobRow(QFrame):
         self.title_label = ElidedLabel(title, parent=self)
         self.title_label.setObjectName("jobTitle")
         top.addWidget(self.title_label, 1)
-        self.state_label = QLabel(self)
+        self.state_label = PlainLabel(parent=self)
         self.state_label.setObjectName("jobState")
         top.addWidget(self.state_label, 0)
         mid.addLayout(top)
@@ -193,15 +197,20 @@ class JobRow(QFrame):
             self.title_label.setText(Path(self.output_path).name)
         self._pct = 100.0
         self.bar.setValue(1000)
+        self._take_params()
         self.set_state("done")
 
     @Slot(str, str)
     def on_failed(self, key: str, raw: str) -> None:
         self.error_key = key or "error.generic"
         self.raw_log = raw or ""
+        self._take_params()
+        self.set_state("failed")
+
+    def _take_params(self) -> None:
+        """Values of the job's last text: the error, or how many items a list got."""
         params = getattr(self._job, "error_params", None) if self._job is not None else None
         self.error_params = dict(params) if isinstance(params, dict) else {}
-        self.set_state("failed")
 
     @Slot()
     def on_cancelled(self) -> None:
@@ -235,6 +244,11 @@ class JobRow(QFrame):
     def state(self) -> str:
         return self._state
 
+    @property
+    def partial(self) -> bool:
+        """Finished, but not everything that was asked for is there."""
+        return self._state == "done" and self._status_key in PARTIAL_NOTES
+
     def set_media(self, media: str) -> None:
         """``DownloadOptions.mode`` / ``ConvertOptions.kind``: picks the placeholder icon."""
         self.media = "audio" if media == "audio" else "video"
@@ -248,8 +262,8 @@ class JobRow(QFrame):
     def _apply_state(self) -> None:
         st = self._state
         bar_state = {"done": "done", "failed": "error", "cancelled": "paused"}.get(st, "")
-        set_prop(self.bar, "state", bar_state)
-        set_prop(self.state_label, "state", st)
+        set_prop(self.bar, "state", "paused" if self.partial else bar_state)
+        set_prop(self.state_label, "state", "partial" if self.partial else st)
         set_prop(self, "state", st)
         if st == "cancelled" and self._pct <= 0:
             self.bar.setValue(0)
@@ -275,11 +289,13 @@ class JobRow(QFrame):
                 parts.append(tr("convert.job_encoder", encoder=self.encoder()))
             self.meta_label.setText("  ·  ".join(parts))
         elif st == "done":
-            self.state_label.setText(tr("common.status.done"))
+            self.state_label.setText(tr("common.status.partial" if self.partial else "common.status.done"))
             text = self.output_path or tr({"download": "download.status.done",
                                            "merge": "merge.status.done"}.get(self.kind, "convert.status.done"))
             if self.encoder():
                 text = f"{tr('convert.job_encoder', encoder=self.encoder())}  ·  {text}"
+            if self._status_key in DONE_NOTES:
+                text = f"{self.note_text()}  ·  {text}"
             self.meta_label.setText(text)
         elif st == "failed":
             self.state_label.setText(tr("common.status.failed"))
@@ -342,6 +358,10 @@ class JobRow(QFrame):
             key = merge_error_key(key)
         return tr_safe(key, **self.error_params)
 
+    def note_text(self) -> str:
+        """What a finished job said last (:data:`DONE_NOTES`)."""
+        return tr_safe(self._status_key, **self.error_params)
+
     def log_text(self) -> str:
         parts = []
         if self.raw_log:
@@ -374,11 +394,11 @@ class LogDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(10)
-        head = QLabel(breakable(title), self)
+        head = PlainLabel(breakable(title), self)
         head.setObjectName("cardTitle")
         head.setWordWrap(True)
         lay.addWidget(head)
-        msg = QLabel(breakable(message), self)
+        msg = PlainLabel(breakable(message), self)
         msg.setWordWrap(True)
         msg.setProperty("status", "error")
         lay.addWidget(msg)

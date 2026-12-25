@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -744,7 +746,7 @@ def test_r1_kill_is_non_blocking_with_and_without_job_object(monkeypatch: pytest
     """#7: cancel() must not block the GUI thread (taskkill only in background)."""
     for disable_job in (False, True):
         if disable_job:
-            monkeypatch.setattr(dl._WinJob, "for_process", classmethod(lambda cls, proc: None))
+            monkeypatch.setattr(dl._WinJob, "for_process", classmethod(lambda cls, proc, memory=0: None))
         calls: list[float] = []
         real = dl.kill_process_tree
 
@@ -779,13 +781,13 @@ def test_r1_cookies_private_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
     monkeypatch.setattr(dl.DownloadJob, "_run_ytdlp", fake_run)
     job = dl.DownloadJob("c", dl.DownloadOptions(url="https://a.b/c", output_dir=tmp_path / "o",
-                                                 cookies_file=str(user)))
+                                                 cookies_file=str(user), ticket="plain"))
     job.run()
     assert seen["exists"] is True and seen["path"] != user
     assert not Path(seen["path"]).exists()  # copy deleted
     assert user.read_text("utf-8") == "# Netscape HTTP Cookie File\n"
     missing = dl.DownloadJob("m", dl.DownloadOptions(url="https://a.b/c", output_dir=tmp_path / "o",
-                                                     cookies_file=str(tmp_path / "nope.txt")))
+                                                     cookies_file=str(tmp_path / "nope.txt"), ticket="plain"))
     missing.run()
     assert missing.error_key == errors.FILE_NOT_FOUND
 
@@ -857,7 +859,8 @@ def _run_fake_playlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lines: l
         return rc
 
     monkeypatch.setattr(dl.DownloadJob, "_run_ytdlp", fake_run)
-    job = dl.DownloadJob("p", dl.DownloadOptions(url="https://y/list", output_dir=tmp_path, playlist=playlist))
+    job = dl.DownloadJob("p", dl.DownloadOptions(url="https://y/list", output_dir=tmp_path, playlist=playlist,
+                                                 ticket="plain"))
     statuses: list[str] = []
     done: list[str] = []
     job.status_changed.connect(statuses.append)
@@ -884,7 +887,7 @@ def test_r2_playlist_with_failed_items_is_partial(tmp_path: Path, monkeypatch: p
     assert job.state == "done" and done == [str(tmp_path / "Item 3.mp4")]
     assert statuses[-1] == "download.status.partial"
     assert job.skipped_count == 2
-    assert job.error_params == {"count": 2, "total": 4}
+    assert job.error_params == {"done": 2, "count": 2, "total": 4}
 
 
 def test_r2_playlist_without_errors_is_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1154,7 +1157,7 @@ def _run_failing_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str, 
         return 1
 
     monkeypatch.setattr(dl.DownloadJob, "_run_ytdlp", fake_run)
-    job = dl.DownloadJob("j", dl.DownloadOptions(url=url, output_dir=tmp_path))
+    job = dl.DownloadJob("j", dl.DownloadOptions(url=url, output_dir=tmp_path, ticket="plain"))
     failed: list[tuple[str, str]] = []
     job.failed.connect(lambda k, r: failed.append((k, r)))
     job.run()
@@ -1333,3 +1336,1274 @@ def test_parse_media_info_heights_are_the_short_side() -> None:
     mi = dl.parse_media_info(data)
     assert mi.available_heights == (1080, 720, 480)
     assert dl.short_side(1920, 1080) == 1080 and dl.short_side(None, 720) == 720 and dl.short_side(640, None) is None
+
+
+# ---- a title with a line break can imitate any line of yt-dlp -----------------------------------
+
+_NAMES_A_FILE = {
+    "file": "MATFILE|{}",
+    "destination": "[download] Destination: {}",
+    "merger": '[Merger] Merging formats into "{}"',
+    "thumbnail": "[info] Writing video thumbnail 0 to: {}",
+    "subtitles": "[info] Writing video subtitles to: {}",
+}
+
+
+def _named_files(job: dl.DownloadJob) -> tuple:
+    return job.output_paths, job._seen_paths, job._written, job._thumbs, job._item_thumb, job._item_subs
+
+
+@pytest.mark.parametrize("kind", _NAMES_A_FILE)
+def test_paths_outside_the_folder_are_ignored(tmp_path: Path, kind: str) -> None:
+    folder = tmp_path / "out"
+    job = dl.DownloadJob("j", dl.DownloadOptions(url="https://y/x", output_dir=folder, prefer_h264=True))
+    tracker = dl._ProgressTracker()
+    for bad in (tmp_path / "a.mp4", folder / ".." / "a.mp4", tmp_path / "out2" / "a.mp4", folder, r"..\a.mp4",
+                r"\a.mp4", r"Q:\a.mp4", r"\\server\share\a.mp4", rf"\\?\{tmp_path}\a.mp4", rf"\\?\{folder}\..\a.mp4"):
+        job._handle_line(_NAMES_A_FILE[kind].format(bad), tracker)
+        assert _named_files(job) == ([], [], set(), [], None, []), bad
+    good = str(folder / "a.en.vtt")
+    job._handle_line(_NAMES_A_FILE[kind].format(good), tracker)
+    assert job.output_paths == [good] if kind == "file" else job._seen_paths == [good]
+
+
+def test_a_finished_file_without_a_folder_is_ignored(tmp_path: Path) -> None:
+    """yt-dlp prints whole paths. "a.mp4" alone would be looked for in the folder the app was started from."""
+    job = dl.DownloadJob("j", dl.DownloadOptions(url="https://y/x", output_dir=tmp_path))
+    job._handle_line("MATFILE|a.mp4", dl._ProgressTracker())
+    assert job.output_paths == []
+
+
+def test_subtitles_named_out_of_the_folder_are_ignored(tmp_path: Path) -> None:
+    job = dl.DownloadJob("j", dl.DownloadOptions(url="https://y/x", output_dir=tmp_path / "out", prefer_h264=True))
+    video = tmp_path / "out" / "a.mp4"
+    for line in (r"[info] Video subtitle \..\..\secret.vtt is already present",
+                 "[info] Video subtitle vi.vtt is already present", f"MATFILE|{video}"):
+        job._handle_line(line, dl._ProgressTracker())
+    assert job._subs == {dl._path_key(video): [tmp_path / "out" / "a.vi.vtt"]}
+
+
+@pytest.mark.parametrize(("folder", "printed"), [
+    (r"C:\Videos", r"c:\videos\A.mp4"),
+    ("C:/Videos/", r"C:\Videos\A.mp4"),
+    (r"C:\Videos\x\..", r"C:\Videos\A.mp4"),
+    ("D:\\", r"D:\A.mp4"),
+    (r"C:\DUNGUY~1\Videos", r"C:\DUNGUY~1\Videos\sub\A.mp4"),
+    (r"\\?\C:\Videos", r"\\?\C:\Videos\A.mp4"),
+    (r"C:\Videos", r"\\?\C:\Videos\A.mp4"),
+    (r"\\nas\film", r"\\nas\film\A.mp4"),
+    ("\\\\nas\\film\\", r"\\?\UNC\nas\film\A.mp4"),
+    ("Z:\\Tải về", r"z:\tải VỀ\A.mp4"),
+])
+def test_every_way_to_write_the_folder_is_accepted(folder: str, printed: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    def ask(*_: object, **__: object) -> str:
+        raise AssertionError("the names decide, the disk or the network is not asked")
+
+    monkeypatch.setattr(os.path, "realpath", ask)
+    job = dl.DownloadJob("j", dl.DownloadOptions(url="https://y/x", output_dir=Path(folder)))
+    job._handle_line(f"[download] Destination: {printed}", dl._ProgressTracker())
+    job._handle_line(f"MATFILE|{printed}", dl._ProgressTracker())
+    assert job.output_paths == [printed] and job._written == {dl._path_key(printed)}
+
+
+@pytest.mark.parametrize(("template", "printed", "accepted"), [
+    ("%(uploader)s/%(title)s.%(ext)s", r"C:\Videos\me\A.mp4", True),
+    (r"D:\Music\%(title)s.%(ext)s", r"D:\Music\A.mp4", True),
+    (r"D:\Music\%(title)s.%(ext)s", r"D:\Other\A.mp4", False),
+    ("~/Music/%(title)s.%(ext)s", r"C:\Users\me\Music\A.mp4", True),
+    ("%USERPROFILE%/Music/%(title)s.%(ext)s", r"C:\Users\me\Music\A.mp4", True),
+    ("../Music/%(title)s.%(ext)s", r"C:\Music\A.mp4", True),
+    ("%(title)s.%(ext)s", r"C:\Music\A.mp4", False),
+    ("", r"C:\Videos\A.mp4", True),
+])
+def test_a_template_with_its_own_folder(template: str, printed: str, accepted: bool,
+                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\me")
+    job = dl.DownloadJob("j", dl.DownloadOptions(url="https://y/x", output_dir=Path(r"C:\Videos"),
+                                                 filename_template=template))
+    job._handle_line(f"MATFILE|{printed}", dl._ProgressTracker())
+    assert job.output_paths == ([printed] if accepted else [])
+
+
+# ---- files that were in the folder before the job ------------------------------------------------
+
+
+def _old(path: Path, data: bytes = b"mine", age: float = 3600) -> Path:
+    path.write_bytes(data)
+    _set_times(path, time.time() - age)
+    return path
+
+
+def _set_times(path: Path, when: float) -> None:
+    """Also the time of creation, which ``os.utime`` leaves alone."""
+    os.utime(path, (when, when))
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateFileW.restype = wintypes.HANDLE
+        handle = wintypes.HANDLE(k.CreateFileW(str(path), 0x100, 7, None, 3, 0x02000000, None))
+        ticks = ctypes.c_ulonglong(int((when + 11644473600) * 10**7))
+        try:
+            assert k.SetFileTime(handle, ctypes.byref(ticks), None, None)
+        finally:
+            k.CloseHandle(handle)
+
+
+def _started(folder: Path, **kw) -> dl.DownloadJob:
+    job = dl.DownloadJob("j", dl.DownloadOptions(url="https://y/x", output_dir=folder, prefer_h264=True, **kw))
+    job._started_at = time.time() - 60
+    return job
+
+
+@pytest.mark.parametrize("kind", _NAMES_A_FILE)
+def test_files_that_were_there_are_not_ours(tmp_path: Path, kind: str) -> None:
+    """A line about a file that is older than the job was not caused by the job, or comes from a title."""
+    job = _started(tmp_path)
+    old = _old(tmp_path / "holiday.vi.mp4")
+    job._handle_line(_NAMES_A_FILE[kind].format(old), dl._ProgressTracker())
+    assert (job._seen_paths, job._written, job._thumbs, job._item_thumb) == ([], set(), [], None)
+    assert job.output_paths == ([str(old)] if kind == "file" else [])  # reported, converted under another name
+    assert job._item_subs == (["vi.mp4"] if kind == "subtitles" else [])
+    job._cleanup_after_cancel()
+    assert old.read_bytes() == b"mine"
+
+
+def test_files_of_this_job_are_ours(tmp_path: Path) -> None:
+    """Not there yet, made since the start (the line was read late), or a resumed download."""
+    job = _started(tmp_path)
+    _old(tmp_path / "resumed.mp4.part")
+    (tmp_path / "late.mp4").write_bytes(b"x")
+    names = ["new.mp4", "late.mp4", "resumed.mp4"]
+    for name in names:
+        job._handle_line(f"[download] Destination: {tmp_path / name}", dl._ProgressTracker())
+    (tmp_path / "new.mp4").write_bytes(b"x")
+    _set_times(tmp_path / "new.mp4", time.time() - 3600)  # says nothing once the file is known
+    job._handle_line(f'[Merger] Merging formats into "{tmp_path / "new.mp4"}"', dl._ProgressTracker())
+    assert job._written == {dl._path_key(tmp_path / n) for n in names}
+
+
+def test_only_the_named_file_is_looked_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The folder may hold thousands of files, or lie on another computer."""
+    job = _started(tmp_path)
+    seen: list[str] = []
+    real = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **kw: (seen.append(self.name), real(self, **kw))[1])
+    for name in ("iterdir", "glob"):
+        monkeypatch.setattr(Path, name, lambda *_: pytest.fail("no search of the folder"))
+    monkeypatch.setattr(os, "scandir", lambda *_: pytest.fail("no search of the folder"))
+    for i in range(3):
+        job._handle_line(f"[download] Destination: {tmp_path / f'{i}.mp4'}", dl._ProgressTracker())
+    assert seen == ["0.mp4", "1.mp4", "2.mp4"]
+
+
+def test_cancel_keeps_an_older_part_that_was_not_resumed(tmp_path: Path) -> None:
+    job = _started(tmp_path)
+    idle, resumed = _old(tmp_path / "a.mp4.part"), _old(tmp_path / "b.mp4.part")
+    for name in ("a.mp4", "b.mp4"):
+        job._handle_line(f"[download] Destination: {tmp_path / name}", dl._ProgressTracker())
+    with resumed.open("ab") as f:
+        f.write(b"more")
+    job._cleanup_after_cancel()
+    assert idle.exists() and not resumed.exists()
+
+
+# ---- limits of the engines -----------------------------------------------------------------------
+
+windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows job object")
+ENGINES = [dl.engines.find(n) for n in ("yt-dlp", "ffmpeg", "deno")]
+with_engines = pytest.mark.skipif(sys.platform != "win32" or None in ENGINES, reason="needs Windows and the engines")
+
+
+def _commit(mb: int) -> list[str]:
+    return [sys.executable, "-c", f"b=bytearray({mb}<<20);print('ok')"]
+
+
+@windows
+def test_memory_limit_counts_the_whole_tree() -> None:
+    child = f"import subprocess,sys;b=bytearray(150<<20);sys.exit(subprocess.run({_commit(150)!r}).returncode)"
+    assert dl.run_engine([sys.executable, "-c", child], 30, memory=400 << 20).returncode == 0
+    assert dl.run_engine([sys.executable, "-c", child], 30, memory=250 << 20).returncode != 0
+
+
+@windows
+def test_memory_limit_leaves_room_for_youtube() -> None:
+    """yt-dlp and deno take 420 MB together there. Below that some formats are missing and nothing says so, hence twice."""
+    assert dl.PROBE_MEMORY <= dl.DOWNLOAD_MEMORY
+    assert dl.run_engine(_commit(840), 30, memory=dl.PROBE_MEMORY).stdout.strip() == b"ok"
+
+
+@with_engines
+@pytest.mark.parametrize("what", ["html", "mpd"])
+def test_probe_job_memory_limit(what: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page of 400 MB, and a small DASH list with twenty million segments."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    mpd = ('<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S"><Period><AdaptationSet '
+           'mimeType="video/mp4"><Representation id="1" bandwidth="1" codecs="avc1.4d401f"><SegmentTemplate timescale="1" '
+           'media="$Number$.m4s" startNumber="1"><SegmentTimeline><S t="0" d="1" r="20000000"/></SegmentTimeline>'
+           "</SegmentTemplate></Representation></AdaptationSet></Period></MPD>").encode()
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/dash+xml" if what == "mpd" else "text/html")
+            self.end_headers()
+            for _ in range(1 if what == "mpd" else 400):
+                try:
+                    self.wfile.write(mpd if what == "mpd" else b"<p>hello</p>\n" * 80_000)
+                except OSError:
+                    return
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+    peaks: list[int] = []
+    close = dl._WinJob.close
+
+    def measure(job) -> None:
+        if job.handle:
+            ctypes, k32, info_type = job._load()
+            info = info_type()
+            k32.QueryInformationJobObject(ctypes.c_void_p(job.handle), 9, ctypes.byref(info), ctypes.sizeof(info), None)
+            peaks.append(info.PeakJobMemoryUsed >> 20)
+        close(job)
+
+    monkeypatch.setattr(dl._WinJob, "close", measure)
+    monkeypatch.setattr(dl, "PROBE_MEMORY", 250 << 20)
+    monkeypatch.setattr(dl, "ytdlp_plugin_dir", lambda: None)  # it would refuse the list before
+    monkeypatch.setattr(dl.engines, "find", dict(zip(("yt-dlp", "ffmpeg", "deno"), ENGINES)).get)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(dl.MatError) as e:
+            dl.probe(f"http://127.0.0.1:{server.server_port}/a.{what}")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert e.value.key == errors.GENERIC and len(peaks) == 1 and 200 < peaks[0] < 260  # one try
+
+
+def test_only_ytdlp_has_a_memory_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[int] = []
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+
+    class Tree:
+        def __init__(self, args: list[str], *, memory: int = 0, **kw) -> None:
+            seen.append(memory)
+            raise OSError("stop here")
+
+    monkeypatch.setattr(dl, "ProcessTree", Tree)
+    with pytest.raises(dl.MatError):
+        dl.probe("https://www.youtube.com/watch?v=1")
+    dl.DownloadJob("j", dl.DownloadOptions(url="https://y/x", output_dir=tmp_path, ticket="plain")).run()
+    assert seen == [dl.PROBE_MEMORY, dl.DOWNLOAD_MEMORY] == [1 << 30, 2 << 30]
+
+
+@windows
+def test_convert_has_no_memory_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Encoding 4K needs gigabytes, and its files are the user's own."""
+    from mat.core import converter
+
+    seen: list[int] = []
+    real = dl._WinJob.for_process.__func__
+    monkeypatch.setattr(dl._WinJob, "for_process", classmethod(lambda cls, p, memory=0: (seen.append(memory), real(cls, p, memory))[1]))
+    monkeypatch.setattr(converter.engines, "find", lambda name: Path(sys.executable))
+    with pytest.raises(dl.MatError):
+        converter.probe_file(Path(__file__))
+    job = dl.JobBase("j", None)
+    job._start_process(_commit(1), stdout=subprocess.DEVNULL).wait(20)
+    job._end_process()
+    assert seen and set(seen) == {0}
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_engine_output_is_limited(stream: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dl, "MAX_ENGINE_OUTPUT", 1 << 20)
+    code = f"import sys\nfor _ in range(3000): sys.{stream}.write('x' * 65536)"
+    start = time.monotonic()
+    with pytest.raises(dl.MatError) as e:
+        dl.run_engine([sys.executable, "-c", code + "\nimport time;time.sleep(60)"], 50)
+    assert e.value.key == errors.GENERIC and time.monotonic() - start < 20
+    fine = dl.run_engine([sys.executable, "-c", f"import sys;sys.{stream}.write('x' * 1000000)"], 50)
+    assert len(getattr(fine, stream)) == 1_000_000 and fine.returncode == 0
+
+
+def _alive(pid: int) -> bool:
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True, errors="replace").stdout
+    return str(pid) in out
+
+
+_PARENT_AND_CHILD = ("import subprocess,sys,time;c=subprocess.Popen([sys.executable,'-c','import time;time.sleep(90)']);"
+                     "open(sys.argv[1],'w').write(str(c.pid));{}time.sleep(90)")
+
+
+@windows
+def test_cancelled_probe_stops_the_whole_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing keeps running and nothing stays behind, also when the names have accents and spaces."""
+    monkeypatch.setenv("MAT_DATA_DIR", str(tmp_path / "D\u1eef li\u1ec7u t\u1ea1m c\u1ee7a m\u00e1y"))
+    pid, cancel = tmp_path / "pid", threading.Event()
+    real = dl.run_engine
+    code = _PARENT_AND_CHILD.format("import os;d=os.path.join(os.environ['TEMP'],'_MEI1');os.mkdir(d);open(d+'/x','w').close();")
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+    monkeypatch.setattr(dl, "run_engine", lambda args, timeout, **kw: real([sys.executable, "-c", code, str(pid)], timeout, **kw))
+
+    def stop() -> None:
+        while not pid.exists() or not pid.read_text() or not list(dl.paths.temp_dir().glob("proc-*/_MEI1/x")):
+            time.sleep(0.05)
+        cancel.set()
+
+    threading.Thread(target=stop, daemon=True).start()
+    start = time.monotonic()
+    with pytest.raises(dl.MatError) as e:
+        dl.probe("https://y/x", cancel=cancel)
+    assert e.value.key == errors.CANCELLED and time.monotonic() - start < 30
+    assert not _alive(int(pid.read_text())) and list(dl.paths.temp_dir().iterdir()) == []
+
+
+@windows
+@pytest.mark.parametrize("way", ["scan", "download"])
+def test_process_that_hangs_after_the_error_is_stopped(way: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dl, "END_AFTER_ERROR", 0.5)
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (Path(sys.executable), FFDIR, DENO))
+    pid = tmp_path / "pid"
+    say = "print('ERROR: [mat:page] x: MATPICK gone: not there',file=sys.stderr,flush=True);"
+    args = [sys.executable, "-c", _PARENT_AND_CHILD.format(say), str(pid)]
+    start = time.monotonic()
+    if way == "scan":
+        data, raw = dl._read_json(args, 60, None, dl.new_run_code())
+        assert data is None and errors.classify_ytdlp_error(raw) == errors.PICK_GONE
+    else:
+        job = dl.DownloadJob("j", dl.DownloadOptions(url=PAGE, output_dir=tmp_path, pick=PICK))
+        monkeypatch.setattr(dl, "build_ytdlp_args", lambda *_a, **_k: args)
+        job.run()
+        assert (job.state, job.error_key) == ("failed", errors.PICK_GONE)
+    assert time.monotonic() - start < 20 and not _alive(int(pid.read_text()))
+
+
+@windows
+def test_words_of_a_title_do_not_stop_a_plain_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dl, "END_AFTER_ERROR", 0.2)
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (Path(sys.executable), FFDIR, DENO))
+    film = tmp_path / "a.mp4"
+    code = "import time;print('ERROR: [mat:page] x: MATPICK gone: x',flush=True);time.sleep(2);print('MATFILE|'+" + repr(str(film)) + ")"
+    monkeypatch.setattr(dl, "build_ytdlp_args", lambda *_a, mark, **_k: [sys.executable, "-c", code.replace("E|", f"E|{mark}|")])
+    job = dl.DownloadJob("j", dl.DownloadOptions(url=PAGE, output_dir=tmp_path, ticket="plain"))
+    job.run()
+    assert (job.state, job.output_paths) == ("done", [str(film)])
+
+
+# ---- videos of a web page ------------------------------------------------------------------------
+
+PAGE = "https://films.example/watch/7"
+PICK = "v1-00000000000a-00000000000b-n-00000000000c-5400000"
+UNSUPPORTED = f"ERROR: [generic] Unsupported URL: {PAGE}"
+GENERIC = {"id": "7", "title": "Clip", "extractor_key": "Generic", "webpage_url": PAGE, "duration": 15.5,
+           "thumbnail": "https://films.example/p.jpg", "formats": [{"url": "https://films.example/a.mp4"}]}
+OWN_LINK = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+
+
+def _video(n: int = 0, **kw) -> dict:
+    return {"key": PICK[:-7] + str(5400000 + n), "kind": "hls", "title": f"Film {n}", "host": "cdn.example", "file": "f.m3u8",
+            "duration": 5400.0, "width": 1920, "height": 1080, **kw}
+
+
+def _found(*videos: dict, complete: bool = True, blocked: int = 0) -> dict:
+    return {"_type": "playlist", "mat_scan": {"complete": complete, "blocked": blocked}, "mat_images": [],
+            "entries": [{"mat_pick": v} for v in videos]}
+
+
+def as_printed(args: list[str], log: str) -> list[str]:
+    """The lines of *log* with what this run of yt-dlp adds to them: the mark, and a line in front of every video."""
+    mark = next((a.split("|")[1] for a in args if a.startswith("after_video:")), "")
+    lines, told = [], False
+    for line in log.splitlines():
+        if dl._RE_ITEM.match(line):
+            told = False
+        elif line.startswith("MATINFO|"):
+            told = True
+        elif not told and any(rx.match(line) for rx in dl._NAMES_FILE):
+            lines.append(f"MATINFO|{mark}|NA|NA|NA")
+            told = True
+        lines.append(line.replace("|", f"|{mark}|", 1) if line.startswith(("MATINFO|", "MATFILE|", "MATEND|")) else line)
+    return lines
+
+
+class Engine:
+    """yt-dlp that answers from a list: results and errors of ``-J``, lines of a download."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *answers) -> None:
+        self.answers, self.commands, self.kw = list(answers), [], []
+        monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+        monkeypatch.setattr(dl, "ProcessTree", self.tree)
+
+    def tree(self, args: list[str], **kw):
+        self.commands.append(args)
+        self.kw.append(kw)
+        answer = self.answers.pop(0)
+        engine = self
+
+        class Tree:
+            def __init__(self) -> None:
+                self.args, self.proc = args, self
+                self.returncode = 1 if isinstance(answer, str) and "ERROR:" in answer else 0
+                self.stdout = self
+                self.lines = as_printed(args, (answer if isinstance(answer, str) else "").replace("<link>", args[-1]))
+                self.pid = 0
+
+            def readline(self) -> bytes:
+                return (self.lines.pop(0) + "\n").encode() if self.lines else b""
+
+            def communicate(self, timeout: float, **_kw):
+                if isinstance(answer, Exception):
+                    raise answer
+                if isinstance(answer, dict):
+                    return json.dumps(answer).encode(), b""
+                return b"", answer.replace("<link>", args[-1]).encode()
+
+            def wait(self, *_: object) -> int:
+                return self.returncode
+
+            def kill(self) -> None:
+                pass
+
+            close = kill
+
+        return Tree()
+
+    def runs(self) -> list[str]:
+        return [value_after(a, "--extractor-args").partition("run=")[2][:32] for a in self.commands if "--extractor-args" in a]
+
+
+def _job(folder: Path, **kw) -> tuple[dl.DownloadJob, list[str], list[str]]:
+    job = dl.DownloadJob("j", dl.DownloadOptions(**{"url": PAGE, "output_dir": folder, **kw}))
+    statuses: list[str] = []
+    done: list[str] = []
+    job.status_changed.connect(statuses.append)
+    job.finished.connect(done.append)
+    job.run()
+    return job, statuses, done
+
+
+def _saved(folder: Path) -> str:
+    return f"[download] Destination: {folder / 'a.mp4'}\nMATFILE|{folder / 'a.mp4'}\n"
+
+
+def test_known_links_are_read_once_with_the_command_of_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    for url in ("https://www.youtube.com/watch?v=1", "https://films.example/a.m3u8"):
+        e = Engine(monkeypatch, {"title": "t", "extractor_key": "Generic"})
+        info = dl.probe(url, status_cb=lambda key: pytest.fail(key))
+        assert (info.ticket, info.picks, info.notice) == ("plain", (), "")
+        assert e.commands == [[str(EXE), *dl.trust.YTDLP_ARGS, "-J", "--no-warnings", "--no-colors", "--encoding", "utf-8",
+                               "--js-runtimes", f"deno:{DENO}", "--plugin-dirs", str(dl.ytdlp_plugin_dir()), "--no-playlist", "--", url]]
+
+
+def test_probe_lists_the_videos_of_a_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cookies = tmp_path / "c.txt"
+    cookies.write_text("x")
+    e = Engine(monkeypatch, {**GENERIC, "duration": 15}, _found(_video(0, duration=15, host="films.example", file="a.mp4"), _video(1)))
+    seen: list[str] = []
+    info = dl.probe(PAGE, cookies_file=str(cookies), status_cb=seen.append)
+    assert seen == ["download.status.scanning"]
+    assert [(p.title, p.suspected) for p in info.picks] == [("Film 1", False), ("Film 0", True)]
+    assert (info.ticket, info.notice, info.thumbnail_url, info.url) == ("", "", None, PAGE)
+    first, second = e.commands
+    assert value_after(first, "--cookies") == value_after(second, "--cookies") != str(cookies)
+    assert "--flat-playlist" in second and second[-2:] == ["--", f"matpick:{e.runs()[0]}:scan:{PAGE}"]
+
+
+def test_probe_of_an_embedded_video_does_not_ask_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    e = Engine(monkeypatch, {"id": "aqz-KE-bpKQ", "title": "T", "extractor_key": "Youtube", "webpage_url": OWN_LINK,
+                             "thumbnail": "https://i.ytimg.com/a.jpg"}, _found())
+    info = dl.probe(PAGE)
+    assert value_after(e.commands[1], "--extractor-args").endswith(";known=Youtube:aqz-KE-bpKQ")
+    assert info.ticket.startswith("matpick:own:v1-") and info.ticket.endswith(OWN_LINK)
+    assert info.title == "T" and info.thumbnail_url is None and info.notice == ""
+
+
+def test_probe_that_cannot_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+    many = {**GENERIC, "_type": "playlist", "entries": [{"id": str(i)} for i in range(33)]}
+    slow = "ERROR: [mat:page] <link>: MATPICK slow: x"
+    for first, n in ((GENERIC, 1), (many, 33)):
+        for second in (slow, subprocess.TimeoutExpired("yt-dlp", 60)):
+            Engine(monkeypatch, first, second)
+            info = dl.probe(PAGE)
+            assert info.ticket.startswith("matpick:gen:") and info.notice == "download.notice_not_scanned"
+            assert info.entries == n and info.thumbnail_url is None  # as many as will be downloaded
+    for answers, key in (((UNSUPPORTED, _found()), errors.NO_VIDEO_ON_PAGE), ((UNSUPPORTED, slow), errors.TIMEOUT),
+                         ((GENERIC, "ERROR: [mat:page] <link>: MATPICK blocked: 10.0.0.1"), errors.SCAN_UNSAFE),
+                         ((GENERIC, dl.MatError(errors.GENERIC, "too much")), errors.GENERIC),
+                         (("ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot challenge",), errors.BOT_CHECK_PAGE)):
+        e = Engine(monkeypatch, *answers)
+        with pytest.raises(dl.MatError) as ei:
+            dl.probe(PAGE)
+        assert ei.value.key == key and e.answers == []
+        assert not any(run in ei.value.raw_log for run in e.runs())
+
+
+def test_run_code_is_new_each_time_and_not_stored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("DEBUG")
+    e = Engine(monkeypatch, GENERIC, _found(_video()), "[mat:page] Extracting URL: <link>\nERROR: [mat:page] <link>: MATPICK gone: x",
+               GENERIC, "[mat:page] Extracting URL: <link>\nERROR: [mat:page] <link>: MATPICK slow: x")
+    job, _statuses, _done = _job(tmp_path)
+    lines: list[str] = []
+    job.log_line.connect(lines.append)
+    assert job.error_key == errors.PICK_GONE
+    info = dl.probe(PAGE)
+    runs = e.runs()
+    assert len(set(runs)) == len(runs) == 3 and all(len(r) == 32 and int(r, 16) for r in runs)
+    everything = "\n".join([job.raw_log, job.tail_text(), caplog.text, repr(job.options), repr(info)])
+    assert "Extracting URL: matpick:*:get:" in everything and "run=*" in everything
+    assert not any(r in everything for r in runs)
+
+
+def test_single_scanned_video_is_downloaded_by_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even when there is nothing to choose: the link itself would give whatever comes first, outside the guard."""
+    e = Engine(monkeypatch, UNSUPPORTED, _found(_video()), _saved(tmp_path))
+    job, statuses, done = _job(tmp_path, subtitles=True, embed_thumbnail=True, playlist=True)
+    assert done == [str(tmp_path / "a.mp4")] and job.options.pick == ""  # a retry looks at the page again
+    assert e.commands[2][-1] == f"matpick:{e.runs()[1]}:get:{_video()['key']}:{PAGE}"
+    assert not {"--write-subs", "--embed-thumbnail", "--yes-playlist"} & set(e.commands[2])
+    # "downloading" follows the search at once: the search may be the longest part
+    assert statuses == ["download.status.preparing", "download.status.scanning", "download.status.downloading",
+                        "download.status.done"]
+
+
+def test_pick_command_takes_one_item() -> None:
+    run = dl.new_run_code()
+    kw = {"ytdlp": EXE, "ffmpeg_dir": FFDIR, "deno": DENO, "run_code": run}
+    own = dl.pagepick.own_key("Youtube", OWN_LINK)
+    for opts, items, link in (
+        ({"pick": PICK}, "1", f"get:{PICK}:{PAGE}"), ({"pick": own, "pick_url": OWN_LINK}, "1", f"own:{own}:{OWN_LINK}"),
+        ({"ticket": f"matpick:own:{own}:{OWN_LINK}"}, "1", f"own:{own}:{OWN_LINK}"),
+        ({"ticket": f"matpick:ownlist:7:{own}:{OWN_LINK}"}, "1:7", f"own:{own}:{OWN_LINK}"),
+        ({"ticket": f"matpick:gen:{'a' * 12}-3-:{PAGE}"}, "1:3", f"gen:{PAGE}")):
+        args = dl.build_ytdlp_args(dl.DownloadOptions(url=PAGE, playlist=True, **opts), **kw)
+        assert args.count("--playlist-items") == args.count("--extractor-args") == 1
+        assert args[-6:-4] == ["--playlist-items", items]
+        assert args[-2:] == ["--", f"matpick:{run}:{link}"]
+        want = f";want={'a' * 12}-3-" if "gen" in link else ""
+        assert value_after(args, "--extractor-args") == f"matpage:run={run}{want}"
+        with pytest.raises(ValueError):
+            dl.build_ytdlp_args(dl.DownloadOptions(url=PAGE, **opts), **{**kw, "run_code": ""})
+    plain = dl.build_ytdlp_args(dl.DownloadOptions(url=PAGE, ticket="plain"), **kw)
+    assert plain == dl.build_ytdlp_args(dl.DownloadOptions(url=PAGE), **kw) and plain[-2:] == ["--", PAGE]
+    assert "--playlist-items" not in plain and "--extractor-args" not in plain
+
+
+@pytest.mark.parametrize("ticket", [f"matpick:gen:{'a' * 12}-1-:https://films.example/watch/8", "matpick:gen:x", "x",
+                                    f"matpick:own:{PICK}:file:///C:/a", f"matpick:own:{PICK}:https://a:b@youtube.com/"])
+def test_ticket_must_match_the_link(ticket: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    e = Engine(monkeypatch)
+    job, _statuses, _done = _job(tmp_path, ticket=ticket)
+    assert (job.state, job.error_key, e.commands) == ("failed", errors.PICK_GONE, [])
+
+
+@pytest.mark.parametrize("url", ["matpick:x:get:y:https://a/", f"matpick:{'0' * 32}:scan:https://a.b/"])
+def test_nobody_types_a_link_of_the_plugin(url: str, tmp_path: Path) -> None:
+    assert not dl.is_valid_url(url)
+    assert _job(tmp_path, url=url)[0].error_key == errors.INVALID_URL
+
+
+def test_done_status_says_not_scanned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    slow = "ERROR: [mat:page] <link>: MATPICK slow: x"
+    e = Engine(monkeypatch, GENERIC, slow, _saved(tmp_path))
+    job, statuses, _done = _job(tmp_path)
+    assert job.state == "done" and statuses[-1] == "download.status.done_not_scanned"
+    assert len(e.commands) == 3 and e.commands[2][-1].endswith(f":gen:{PAGE}")
+    # the user has seen the warning at the analysis
+    Engine(monkeypatch, _saved(tmp_path))
+    assert _job(tmp_path, ticket=f"matpick:gen:{'a' * 12}-1-:{PAGE}")[1][-1] == "download.status.done"
+    # a failure is not tried again
+    e = Engine(monkeypatch, GENERIC, slow, "ERROR: [mat:page] <link>: MATPICK slow: x")
+    assert _job(tmp_path)[0].error_key == errors.TIMEOUT and e.answers == []
+
+
+def test_list_that_nobody_looked_at_is_downloaded_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    big = {"_type": "playlist", "id": "1", "extractor_key": "SoundcloudPlaylist", "webpage_url": "https://soundcloud.com/a/sets/b",
+           "entries": [{"id": str(i)} for i in range(50)]}
+    e = Engine(monkeypatch, big, _found(), _saved(tmp_path))
+    job, statuses, _done = _job(tmp_path)
+    assert value_after(e.commands[2], "--playlist-items") == "1:50" and "--flat-playlist" in e.commands[0]
+    assert statuses[-1] == "download.status.partial" and job.error_params == {"done": 1, "count": 49, "total": 50}
+    e = Engine(monkeypatch, big, _found())
+    assert ":ownlist:50:" in dl.probe(PAGE).ticket  # the user sees how many there are
+
+
+@pytest.mark.parametrize(("videos", "key"), [
+    ([{"host": "a.exoclick.com"}], errors.PICK_REQUIRED), ([{"twin": True}, {"many": True}], errors.PICK_REQUIRED),
+    ([{"drm": True}], errors.DRM_PROTECTED), ([{"live": True}], errors.PICK_LIVE)])
+def test_download_does_not_guess(videos: list[dict], key: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    e = Engine(monkeypatch, UNSUPPORTED, _found(*(_video(i, **v) for i, v in enumerate(videos))))
+    job, _statuses, _done = _job(tmp_path)
+    assert (job.state, job.error_key, len(e.commands)) == ("failed", key, 2)
+
+
+def test_known_sites_and_files_are_not_analyzed_by_the_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for url in ("https://www.youtube.com/watch?v=1", "https://films.example/a.mp4", PAGE):
+        e = Engine(monkeypatch, _saved(tmp_path))
+        job, _statuses, _done = _job(tmp_path, url=url, ticket="plain" if url == PAGE else "")
+        assert job.state == "done" and e.commands[0][-1] == url
+
+
+def test_cancel_while_the_job_analyzes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    e = Engine(monkeypatch, GENERIC, dl.MatError(errors.CANCELLED))
+    job = dl.DownloadJob("j", dl.DownloadOptions(url=PAGE, output_dir=tmp_path))
+    job.status_changed.connect(lambda key: job.cancel() if key == "download.status.scanning" else None)
+    job.run()
+    assert job.state == "cancelled" and job.error_key == "" and len(e.commands) == 2
+
+
+def test_something_blocked_is_not_a_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last line may only say that a fragment was not found, or nothing at all."""
+    trace = "[download] Got error: MATPICK blocked: 127.0.0.2. Retrying fragment 1\n"
+    for end in ("ERROR: fragment 1 not found, unable to continue", _saved(tmp_path)):
+        Engine(monkeypatch, trace + end)
+        job, _statuses, done = _job(tmp_path, pick=PICK)
+        assert (job.state, job.error_key, done) == ("failed", errors.SCAN_UNSAFE, [])
+    Engine(monkeypatch, trace + _saved(tmp_path))  # words of a title, outside the plugin
+    assert _job(tmp_path, ticket="plain")[0].state == "done"
+
+
+@pytest.mark.parametrize(("text", "key"), [
+    ("ERROR: [mat:page] https://a/b: MATPICK gone: MATPICK drm: x", errors.PICK_GONE),
+    *[(f"ERROR: [mat:page] {PAGE}: MATPICK {code}: some words", key) for code, key in {
+        "guard": errors.SCAN_UNSAFE, "blocked": errors.SCAN_UNSAFE, "dash": errors.SCAN_UNSAFE, "slow": errors.TIMEOUT,
+        "drm": errors.DRM_PROTECTED, "large": errors.PICK_TOO_LONG, "live": errors.PICK_LIVE, "gone": errors.PICK_GONE, "notpage": errors.PICK_GONE,
+        "run": errors.PICK_GONE, "key": errors.PICK_GONE, "busy": errors.RATE_LIMITED, "net": errors.NETWORK, "denied": errors.HTTP_FORBIDDEN, "dedicated": errors.GENERIC, "other": errors.GENERIC,
+        "page": errors.GENERIC}.items()],
+    ("ERROR: [mat:page] x: MATPICK page: HTTP Error 403: Forbidden", errors.HTTP_FORBIDDEN),
+    ("ERROR: [mat:page] x: MATPICK page: <urlopen error timed out>", errors.NETWORK),
+    ("ERROR: [generic] x: MATPICK dash: 9000000 segments", errors.SCAN_UNSAFE),
+    # anywhere else they are words of the page
+    ("ERROR: [generic] x: MATPICK gone: x", errors.GENERIC), ("[info] MATPICK blocked: x\nERROR: Unsupported URL: x", errors.UNSUPPORTED_URL),
+    ("WARNING: [mat:page] x: MATPICK blocked: x", errors.GENERIC), ("ERROR: [youtube] a: MATPICK slow: Private video", errors.PRIVATE_VIDEO),
+    ("ERROR: [mat:page] a title: MATPICK gone: x", errors.GENERIC)])
+def test_matpick_code_only_from_the_plugin_error(text: str, key: str) -> None:
+    assert errors.classify_ytdlp_error(text) == key
+    assert key in errors.ALL_KEYS
+
+
+def test_new_error_keys_have_a_text() -> None:
+    texts = [json.loads((dl.paths.resource("i18n") / f"{lang}.json").read_text("utf-8")) for lang in ("en", "vi")]
+    for key in (*errors.PAGE_KEYS, dl.STATUS_SCANNING, dl.STATUS_DONE_NOT_SCANNED, dl.STATUS_PARTIAL_NOT_SCANNED,
+                dl.pagepick.NOT_SCANNED):
+        assert all(t.get(key) for t in texts), key
+
+
+# ---- as many files as there should be ------------------------------------------------------------
+
+
+def test_jobs_of_one_page_run_one_after_the_other(tmp_path: Path) -> None:
+    """A job without a choice may choose the video of the other one: both would write the same file."""
+    q = dl.DownloadQueue(2)
+    links = [(PAGE, "a"), (PAGE, "b"), (PAGE, ""), (PAGE.replace("https", "HTTPS"), ""), (f" {PAGE}#t=1", "a")]
+    assert len({q._exclusive_key(dl.DownloadOptions(url=u, output_dir=tmp_path, pick=p)) for u, p in links}) == 1
+    assert len({q._exclusive_key(dl.DownloadOptions(url=PAGE, output_dir=d)) for d in (tmp_path, tmp_path / "b")}) == 2
+
+
+@pytest.mark.parametrize(("template", "name"), [
+    ("%(title)s.%(ext)s", "%(title)s [%(id)s].%(ext)s"), ("%(title).80s.%(ext)s", "%(title).80s [%(id)s].%(ext)s"),
+    ("%(title)s", "%(title)s [%(id)s]"), ("%(title).80s", "%(title).80s [%(id)s]"), ("film.mp4", "film [%(id)s].mp4"),
+    ("%(title)s.mp3", "%(title)s [%(id)s].mp3"), ("D:/a.b/%(title)s.%(ext)s", "D:/a.b/%(title)s [%(id)s].%(ext)s"),
+    ("%(id).5s.%(ext)s", "%(id).5s [%(id)s].%(ext)s"), ("%%(id)s.%(ext)s", "%%(id)s [%(id)s].%(ext)s"),
+    ("%(id)s.%(ext)s", None), ("%(id)s/%(title)s.%(ext)s", None), ("%(title).80s [%(id)s].%(ext)s", None)])
+def test_names_of_chosen_videos_have_the_id(template: str, name: str | None) -> None:
+    kw = {"ytdlp": EXE, "ffmpeg_dir": FFDIR, "deno": DENO, "run_code": dl.new_run_code()}
+    opts = dl.DownloadOptions(url=PAGE, filename_template=template)
+    chosen = replace(opts, pick=PICK)
+
+    def named(o: dl.DownloadOptions) -> str:  # without what cuts a title that is too long
+        text = value_after(dl.build_ytdlp_args(o, **kw), "-o")
+        return text.replace("%(mat_a_id|)s%(mat_b_id|)s", "%(id)s").replace("%(mat_title|)s", re.findall(r"%\(title\).*?s|$", template)[0])
+
+    assert named(chosen) == (name or template) and chosen.names_have_id
+    assert value_after(dl.build_ytdlp_args(opts, **kw), "-o") == template  # any other link: as the user wants it
+    both = named(replace(chosen, prefer_h264=True))
+    assert both.count("[%(id)s]") == (0 if name is None and "[" not in template else 1) and both.count(dl.H264_SUFFIX) == 1
+
+
+def test_missing_parts_are_an_error_inside_the_guard() -> None:
+    kw = {"ytdlp": EXE, "ffmpeg_dir": FFDIR, "deno": DENO, "run_code": dl.new_run_code()}
+    for ticket, guarded in (("plain", False), (f"matpick:gen:{'a' * 12}-3-:{PAGE}", True)):
+        args = dl.build_ytdlp_args(dl.DownloadOptions(url=PAGE, ticket=ticket), **kw)
+        assert ("--abort-on-unavailable-fragments" in args) is guarded
+
+
+@pytest.mark.parametrize("scheme", ["HTTPS", "Https"])
+def test_scheme_in_capitals(scheme: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    typed = f" {scheme}{PAGE[5:]} "
+    e = Engine(monkeypatch, GENERIC, "ERROR: [mat:page] <link>: MATPICK slow: x", _saved(tmp_path))
+    info = dl.probe(typed)
+    assert e.commands[0][-1] == PAGE and info.ticket.endswith(PAGE)
+    job, _statuses, _done = _job(tmp_path, url=typed, ticket=info.ticket)  # the page still holds what was typed
+    assert job.state == "done" and e.commands[2][-1].endswith(f":gen:{PAGE}")
+    assert dl.clean_link("no link") == "no link" and dl.clean_link("HTTP://A.b/C?u=HTTP://D") == "http://A.b/C?u=HTTP://D"
+
+
+def test_job_reads_lists_without_opening_every_video(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple] = []
+
+    def probe(url: str, playlist: bool, cookies: str, timeout: float, **kw) -> None:
+        seen.append((playlist, timeout, kw["flat"]))
+        raise dl.MatError(errors.TIMEOUT)
+
+    monkeypatch.setattr(dl, "_engine_paths", lambda: (EXE, FFDIR, DENO))
+    monkeypatch.setattr(dl, "probe", probe)
+    for playlist in (False, True):
+        _job(tmp_path, playlist=playlist)
+    assert seen == [(False, 600.0, True), (True, 600.0, True)]
+    args = [dl.build_probe_args(PAGE, p, ytdlp=EXE, deno=DENO, flat=True) for p in (False, True)]
+    assert [("--flat-playlist" in a, "--no-playlist" in a) for a in args] == [(True, True), (True, False)]
+
+
+def _file(folder: Path, name: str, video: str = "1") -> str:
+    return f'MATINFO|"{video}"|"t"\n' f"[download] Destination: {folder / name}\nMATFILE|{folder / name}\n"
+
+
+def test_whole_list_that_nobody_looked_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every video but ads and those nobody can download; one that fails does not stop the others."""
+    page = _found(*(_video(i) for i in range(3)), _video(3, host="a.exoclick.com"), _video(4, drm=True))
+    e = Engine(monkeypatch, UNSUPPORTED, page, _file(tmp_path, "0.mp4", "a"), "ERROR: [mat:page] <link>: MATPICK gone: x",
+               _file(tmp_path, "2.mp4", "c"))
+    job = dl.DownloadJob("j", dl.DownloadOptions(url=PAGE, output_dir=tmp_path, playlist=True))
+    statuses: list[str] = []
+    job.status_changed.connect(statuses.append)
+    job.run()
+    assert [c[-1].split(":")[3] for c in e.commands[2:]] == [_video(i)["key"] for i in range(3)] and e.answers == []
+    assert job.state == "done" and job.output_paths == [str(tmp_path / n) for n in ("0.mp4", "2.mp4")]
+    assert statuses[-1] == "download.status.partial" and job.error_params == {"done": 2, "total": 4, "count": 2}
+    # without the option: the best one
+    e = Engine(monkeypatch, UNSUPPORTED, page, _file(tmp_path, "0.mp4"))
+    assert _job(tmp_path)[1][-1] == "download.status.done" and e.answers == []
+    # nothing comes: the reason of yt-dlp
+    Engine(monkeypatch, UNSUPPORTED, page, *["ERROR: [mat:page] <link>: MATPICK gone: x"] * 3)
+    job, _statuses, _done = _job(tmp_path, playlist=True)
+    assert (job.state, job.error_key) == ("failed", errors.PICK_GONE)
+
+
+def test_videos_that_the_scan_missed_come_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = {**GENERIC, "_type": "playlist", "entries": [{"id": str(i), "url": f"https://films.example/{i}.mp4"} for i in range(5)]}
+    five = "".join(_item_of(i + 1, 5) + _file(tmp_path, f"{i}.mp4", str(i)) for i in range(5))
+    e = Engine(monkeypatch, first, _found(_video(), complete=False), _file(tmp_path, "a.mp4", "a"), five)
+    job, statuses, _done = _job(tmp_path, playlist=True)
+    assert statuses[-1] == "download.status.done" and len(job.output_paths) == 6, (job.error_params, job.raw_log)
+    assert [":gen:" in c[-1] for c in e.commands[2:]] == [False, True] and "1-5" in e.commands[3]
+    # two of them do not come
+    Engine(monkeypatch, first, _found(_video(), complete=False), _file(tmp_path, "a.mp4", "a"), five.partition(_item_of(4, 5))[0])
+    assert _job(tmp_path, playlist=True)[0].error_params == {"done": 4, "total": 6, "count": 2}
+    # the site has more of them than its own answer says
+    own = {**first, "extractor_key": "Films", "webpage_url": "https://other.example/x", "playlist_count": 5}
+    Engine(monkeypatch, own, _found(_video(), complete=False), _file(tmp_path, "a.mp4"))
+    assert _job(tmp_path, playlist=True)[0].error_params["done"] == 1
+
+
+def test_film_that_only_the_first_pass_saw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    film = {**GENERIC, "duration": None}
+    e = Engine(monkeypatch, film, _found(_video(duration=6)), _file(tmp_path, "a.mp4"))
+    job, statuses, _done = _job(tmp_path)
+    assert e.commands[2][-1].endswith(f":gen:{PAGE}") and statuses[-1] == "download.status.done" and job.state == "done"
+    assert "--abort-on-unavailable-fragments" in e.commands[2]
+    e = Engine(monkeypatch, film, _found(_video(duration=600)))  # the film, or an ad as long as that?
+    assert _job(tmp_path)[0].error_key == errors.PICK_REQUIRED and e.answers == []
+    e = Engine(monkeypatch, film, _found(_video(duration=600)), _file(tmp_path, "a.mp4"), _file(tmp_path, "b.mp4", "2"))
+    assert len(_job(tmp_path, playlist=True)[0].output_paths) == 2  # nothing to guess
+
+
+def test_bar_of_several_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    half = "MAT|100|100|1|1|finished|NA|NA\n" * 2
+    Engine(monkeypatch, UNSUPPORTED, _found(_video(0), _video(1)), half + _file(tmp_path, "0.mp4", "a"),
+           half + _file(tmp_path, "1.mp4", "b"))
+    job = dl.DownloadJob("j", dl.DownloadOptions(url=PAGE, output_dir=tmp_path, playlist=True))
+    seen: list[float] = []
+    job.progress.connect(lambda pct, *_: seen.append(pct))
+    job.run()
+    assert seen == [50, 50, 100, 100, 100]
+
+
+def _item_of(n: int, of: int) -> str:
+    return f"[download] Downloading item {n} of {of}\n"
+
+
+_LIST = "[download] Downloading playlist: x\n"
+_A, _B, _C = ("a.mp4", "1"), ("b.mp4", "2"), ("c.mp4", "3")  # file, id
+_TABS = [_LIST, _item_of(1, 2), _LIST, _item_of(1, 2), _A, _item_of(2, 2)]  # a list of lists, in the last video of the first
+
+
+@pytest.mark.parametrize(("asked", "lines", "result"), [
+    (0, [_A], None),
+    (0, [_LIST, _item_of(1, 2), _A, _item_of(2, 2), _B], None),
+    (0, [_LIST, _item_of(1, 2), _A, _item_of(2, 2)], (1, 2)),  # nothing says why
+    (0, [_LIST, _item_of(1, 3), _A], (1, 3)),  # the run ends early
+    (5, [_LIST, _item_of(1, 2), _A, _item_of(2, 2), _B], (2, 5)),  # the list is shorter than it was
+    (0, [_LIST, _item_of(1, 2), _A, _item_of(2, 2), _A], None),  # the same video twice in the list
+    (0, [_LIST, _item_of(1, 2), _A, _item_of(2, 2), ("a.mp4", "2")], (1, 2)),  # two videos, one name
+    (0, [*_TABS, _B, _item_of(2, 2), _LIST, _item_of(1, 1), _C], None),
+    (0, [*_TABS, _item_of(2, 2), _LIST, _item_of(1, 1), _C], (2, 3)),
+    (0, [_LIST, _item_of(1, 2), _LIST, _item_of(2, 2), _A], None),  # one of them is empty
+])
+@pytest.mark.parametrize("playlist", [True, False])
+def test_fewer_files_are_never_plain_done(asked: int, lines: list, result: tuple[int, int] | None, playlist: bool,
+                                          tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    Engine(monkeypatch, "".join(x if isinstance(x, str) else _file(tmp_path, *x) for x in lines))
+    own = dl.pagepick.own_key("Youtube", OWN_LINK)
+    job, statuses, _done = _job(tmp_path, playlist=playlist,
+                                ticket=f"matpick:ownlist:{asked}:{own}:{OWN_LINK}" if asked else "plain")
+    assert job.state == "done"
+    if result is None:
+        assert statuses[-1] == "download.status.done" and job.error_params == {}
+    else:
+        done, total = result
+        assert statuses[-1] == "download.status.partial"
+        assert job.error_params == {"done": done, "total": total, "count": total - done}
+
+
+def test_partial_and_not_scanned_are_both_said(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = {**GENERIC, "_type": "playlist", "entries": [{"id": "1"}, {"id": "2"}]}
+    log = _item_of(1, 2) + _file(tmp_path, "a.mp4") + _item_of(2, 2) + "ERROR: [generic] x: HTTP Error 404"
+    Engine(monkeypatch, first, "ERROR: [mat:page] <link>: MATPICK slow: x", log)
+    job, statuses, _done = _job(tmp_path, playlist=True)
+    assert statuses[-1] == "download.status.partial_not_scanned" and job.error_params == {"done": 1, "total": 2, "count": 1}
+
+
+def test_no_file_at_all_is_not_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    Engine(monkeypatch, _LIST + "[download] Finished downloading playlist: x")
+    job, _statuses, done = _job(tmp_path, playlist=True, ticket="plain")
+    assert (job.state, job.error_key, done) == ("failed", errors.NO_VIDEO, [])
+    Engine(monkeypatch, "MATFILE|C:\\elsewhere\\a.mp4")  # a file name template that leads out of the folder
+    assert _job(tmp_path, ticket="plain")[2] == [str(tmp_path)]
+
+
+@pytest.mark.parametrize("h264", [False, True])
+def test_blocked_download_leaves_nothing(h264: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mat.core import h264 as shareable
+
+    monkeypatch.setattr(shareable, "make_shareable", lambda *_a, **_k: pytest.fail("converted"))
+    monkeypatch.setattr(dl.engines, "find", lambda name: EXE)
+    old = [tmp_path / n for n in ("old.mp4", "old.mp4.part", "other.part")]
+    for f in old:
+        f.write_text("x")
+        _set_times(f, time.time() - 1000)
+    trace = "[download] Got error: MATPICK blocked: 127.0.0.2. Retrying fragment 1\n"
+    for end, names in (("ERROR: fragment 1 not found, unable to continue", ("a.mp4.part", "a.mp4.part-Frag3", "a.mp4.ytdl")),
+                       (f"MATFILE|{tmp_path / 'a.mp4'}\n", ("a.mp4",))):
+        Engine(monkeypatch, f"[download] Destination: {tmp_path / 'a.mp4'}\n" + trace + end)
+        run = dl.DownloadJob._run_ytdlp
+
+        def writes(self, args, run=run, names=names) -> int:
+            rc = run(self, args)
+            for name in names:
+                (tmp_path / name).write_text("half")
+            return rc
+
+        with monkeypatch.context() as m:
+            m.setattr(dl.DownloadJob, "_run_ytdlp", writes)
+            job, _statuses, done = _job(tmp_path, pick=PICK, prefer_h264=h264)
+        assert (job.state, job.error_key, done, job.output_paths) == ("failed", errors.SCAN_UNSAFE, [], [])
+        assert sorted(tmp_path.iterdir()) == sorted(old)
+
+
+def test_blocked_item_of_a_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    trace = "[download] Got error: MATPICK blocked: 127.0.0.2. Retrying fragment 1\nERROR: fragment 1 not found, unable to continue\n"
+    log = _item_of(1, 2) + f"[download] Destination: {tmp_path / 'a.mp4'}\n" + trace + _item_of(2, 2) + _file(tmp_path, "b.mp4", "2")
+    Engine(monkeypatch, log)
+    (tmp_path / "a.mp4.part").write_text("half")
+    (tmp_path / "b.mp4").write_text("whole")
+    job, statuses, _done = _job(tmp_path, playlist=True, ticket=f"matpick:gen:{'a' * 12}-2-:{PAGE}")
+    assert job.state == "done" and statuses[-1] == "download.status.partial"
+    assert job.error_params == {"done": 1, "total": 2, "count": 1} and [f.name for f in tmp_path.iterdir()] == ["b.mp4"]
+
+
+@pytest.mark.parametrize("text", [
+    '  File "a.py", line 1, in extract\nMemoryError\n[PYI-1:ERROR] Failed to execute script', "MemoryError: Out of memory interning",
+    "ERROR: [generic] x: Unable to read: MemoryError()", "ERROR: [mat:page] x: MATPICK page: MemoryError",
+    "ERROR: unable to start: [WinError 1455] The paging file is too small"])
+def test_out_of_memory_is_said(text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert errors.classify_ytdlp_error(text) == errors.OUT_OF_MEMORY
+    Engine(monkeypatch, UNSUPPORTED, text)
+    with pytest.raises(dl.MatError) as e:
+        dl.probe(PAGE)
+    assert e.value.key == errors.OUT_OF_MEMORY and text.splitlines()[0].strip() in e.value.raw_log
+    assert errors.classify_ytdlp_error("[info] MemoryError the film\nERROR: Unsupported URL: x") == errors.UNSUPPORTED_URL
+
+
+@windows
+def test_windows_functions_are_loaded_before_the_child_exists(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Until it is in the job object, the suspended child is lost when the app dies. Loading takes 80 ms."""
+    ready: list[bool] = []
+
+    def popen(*_a, **_k):
+        ready.append(dl._WinJob._api is not None)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(dl._WinJob, "_api", None)
+    monkeypatch.setattr(dl.subprocess, "Popen", popen)
+    with pytest.raises(OSError, match="stop here"):
+        dl.ProcessTree(["x"])
+    assert ready == [True]
+
+
+# ---- titles and files of other jobs --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("printed", "expected"), [
+    (r'"a"|"Phim \u1ea1 \"hay\" | 1 \ud83d\ude00"', ("a", 'Phim ạ "hay" | 1 \U0001f600')),
+    (r'"a|b"|"x\n[download] Destination: y.mp4\r\n\tz"', ("a|b", "x [download] Destination: y.mp4 z")),
+    (r'"a"|"\ud83d x"', ("a", "\ufffd x")), ("NA|NA", ("", "")), ('"a"|null', ("a", "")), ('null|"x"', ("", "x")),
+    ('5|"x"', ("", "x")), ("", ("", "")), ("a|b", ("", "")), ('"a"', ("a", "")), ("[" * 100_000, ("", ""))])
+def test_id_and_title_are_json(printed: str, expected: tuple[str, str]) -> None:
+    assert dl.read_info(printed)[:2] == expected and dl.PRINT_INFO.endswith("%(id)j|%(title)j|%(duration)j")
+
+
+@pytest.mark.parametrize("when", ["written before the line", "written after the line", "finished before the line"])
+@pytest.mark.parametrize("how", ["cancel", "blocked", "picture"])
+def test_files_of_another_job_are_never_ours(tmp_path: Path, when: str, how: str) -> None:
+    """The title of a page can print any line. It names what another job is just making in the same folder."""
+    tr = dl._ProgressTracker()
+    bad, good = _started(tmp_path), _started(tmp_path)
+    file, part = tmp_path / "Film.mp4", tmp_path / "Film.mp4.part"
+    line = f"[info] Writing video thumbnail 0 to: {file}" if how == "picture" else f"[download] Destination: {file}"
+
+    def writes() -> None:
+        good._handle_line(f"[download] Destination: {file}", tr)
+        part.write_bytes(b"x")
+        file.write_bytes(b"x")
+        good._handle_line(f"MATFILE|{file}", tr)
+
+    if when == "written after the line":
+        bad._handle_line(line, tr)
+        writes()
+    else:
+        writes()
+        if when == "finished before the line":
+            dl._claims.finish(good._number, {dl._path_key(file)})
+            part.unlink()
+        bad._handle_line(line, tr)
+        assert bad._written == set()
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert not bad._own(file)
+    if how == "cancel":
+        bad._cleanup_after_cancel()
+    elif how == "blocked":
+        bad._handle_line(f"MATFILE|{file}", tr)
+        bad._item_blocked = True
+        bad._end_of_item()
+    else:
+        bad._download = lambda: None
+        bad._execute()
+    assert sorted(p.name for p in tmp_path.iterdir()) == names
+
+
+def _junction(link: Path, folder: Path) -> Path:
+    import _winapi
+
+    _winapi.CreateJunction(str(folder), str(link))
+    return link
+
+
+def _short(path: Path) -> str:
+    """*path* with the short names that Windows made; skips the test where the disk has none."""
+    import ctypes
+
+    text = ctypes.create_unicode_buffer(1000)
+    ctypes.windll.kernel32.GetShortPathNameW(str(path), text, 1000)
+    if "~" not in os.path.basename(text.value):
+        pytest.skip("no short names on this disk")
+    return text.value
+
+
+def _other_ways(folder: Path, name: str) -> dict[str, str]:
+    """The file *name* of *folder*, written in other ways."""
+    file = folder / name
+    return {"short name": str(folder / os.path.basename(_short(file))), "stream": f"{file}::$DATA",
+            "stream of the short name": f"{folder / os.path.basename(_short(file))}::$DATA",
+            "junction": str(folder / "link" / name), "prefix": rf"\\?\{file}", "short prefix": rf"\\?\{folder / os.path.basename(_short(file))}",
+            "capitals": str(folder / name.upper())}
+
+
+WAYS = ("short name", "stream", "stream of the short name", "junction", "prefix", "short prefix", "capitals")
+
+
+@windows
+@pytest.mark.parametrize(("name", "over"), [("Film of another job.mp4", False), ("Film of another job.mp4", True),
+                                            ("Film of another job.mp4.part", False)], ids=["running", "over", "half"])
+@pytest.mark.parametrize("way", WAYS)
+def test_file_of_another_job_under_another_name(tmp_path: Path, way: str, name: str, over: bool) -> None:
+    """The line comes first, so nothing is there yet that could be asked."""
+    tr, bad, good = dl._ProgressTracker(), _started(tmp_path), _started(tmp_path)
+    file = tmp_path / name
+    _junction(tmp_path / "link", tmp_path)
+    file.write_bytes(b"x")
+    told = _other_ways(tmp_path, name)[way]
+    file.unlink()
+    bad._handle_line(f"[info] Writing video thumbnail 0 to: {told}", tr)
+    assert bool(bad._written) is not way.startswith("stream")
+    whole = tmp_path / "Film of another job.mp4"
+    good._handle_line(f"[download] Destination: {whole}", tr)
+    file.write_bytes(b"x")
+    if over:
+        good._handle_line(f"MATFILE|{whole}", tr)
+        dl._claims.finish(good._number, {dl._path_key(whole)})
+    assert not bad._own(Path(told))
+    bad._cleanup_after_cancel()
+    bad._download = lambda: None
+    bad._execute()
+    assert file.read_bytes() == b"x"
+
+
+@windows
+@pytest.mark.parametrize("way", ["junction", "short name", "prefix"])
+@pytest.mark.parametrize("cancelled", ["first", "second"])
+def test_two_jobs_write_one_folder_in_two_ways(tmp_path: Path, way: str, cancelled: str) -> None:
+    folder = tmp_path / "A long name of a folder"
+    folder.mkdir()
+    other = {"junction": lambda: _junction(tmp_path / "link", folder), "short name": lambda: _short(folder),
+             "prefix": lambda: rf"\\?\{folder}"}[way]()
+    jobs = [_started(Path(folder)), _started(Path(other))]
+    if cancelled == "second":
+        jobs.reverse()
+    for job in jobs:
+        job._handle_line(f"[download] Destination: {Path(job.options.output_dir) / 'film.mp4'}", dl._ProgressTracker())
+    names = ["film.mp4.part", "film.mp4.ytdl", "film.mp4.part-Frag3.part", "film.temp.mp4"]
+    for name in names:
+        (folder / name).write_bytes(b"x")
+    jobs[0]._cleanup_after_cancel()
+    assert sorted(p.name for p in folder.iterdir()) == sorted(names)
+    dl._claims.finish(jobs[0]._number, set())
+    jobs[1]._cleanup_after_cancel()  # nobody else writes them now
+    assert list(folder.iterdir()) == []
+
+
+@windows
+def test_one_link_and_one_folder_written_in_two_ways(tmp_path: Path) -> None:
+    folder = tmp_path / "A long name of a folder"
+    folder.mkdir()
+    link = _junction(tmp_path / "link", folder)
+    q = dl.DownloadQueue()
+
+    def key(folder: Path | str, url: str = PAGE) -> tuple:
+        return q._exclusive_key(dl.DownloadOptions(url=url, output_dir=Path(folder)))
+
+    same = [folder, link, _short(folder), rf"\\?\{folder}", str(folder).upper(), link / ".." / link.name]
+    assert len({key(f) for f in same}) == 1
+    # also before the folder of the download is there
+    assert len({key(Path(f) / "new" / "one") for f in same}) == 1 != len({key(folder / "new"), key(folder / "other")})
+    assert len({key(folder), key(folder, "https://y/other")}) == 2 and key(folder) in {key(link): 1}
+
+
+def test_folders_are_only_looked_at_for_the_same_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The queue lives in the thread of the window, and a folder may be on a computer that is switched off."""
+    q = dl.DownloadQueue()
+    keys = [q._exclusive_key(dl.DownloadOptions(url=f"https://y/{i}", output_dir=tmp_path / str(i % 2))) for i in range(4)]
+    monkeypatch.setattr(os, "stat", lambda *_a, **_k: pytest.fail("the disk is asked"))
+    assert len(set(keys)) == 4
+
+
+# ---- which lines are the own ones of yt-dlp ------------------------------------------------------
+
+
+def _told(mark: str, *lines: str) -> list[str]:
+    own = dl._OwnLines(mark)
+    return [text for line in lines if (text := own.read(line))]
+
+
+def test_files_are_only_named_while_a_video_is_made() -> None:
+    names = [n.format("a.mp4") for n in _NAMES_A_FILE.values() if not n.startswith("MAT")] + [
+        "[info] Video subtitle vi.vtt is already present"]
+    begin, file, end = 'MATINFO|k|"1"|"t"|5', "MATFILE|k|a.mp4", "MATEND|k|"
+    said = ['MATINFO|"1"|"t"|5', *names]
+    assert _told("k", "[download] Downloading playlist: x", *names, "[download] Downloading item 1 of 2", *names) == [
+        "[download] Downloading playlist: x", "[download] Downloading item 1 of 2"]
+    assert _told("k", begin, *names) == said
+    assert _told("k", begin, *names, file, end, *names) == [*said, "MATFILE|a.mp4", "MATEND|"]
+    assert _told("k", begin, "ERROR: x", end, "[download] Finished downloading playlist: x", *names) == [
+        said[0], "ERROR: x", "MATEND|", "[download] Finished downloading playlist: x"]
+    assert _told("k", begin, "[download] Downloading item 2 of 2", *names) == [said[0], "[download] Downloading item 2 of 2"]
+    for last in ("ERROR: Invalid argument", "[download] Finished downloading playlist: x"):  # no after_video before it
+        assert _told("k", begin, *names, last, *names) == [*said, last]
+        assert _told("k", begin, last, begin, *names) == [said[0], last, *said]  # the next video
+    # a page does not know the mark
+    assert _told("k", 'MATINFO|"1"|"t"|5', *names, "MATFILE|a.mp4", "MATFILE||a.mp4", "MATFILE|K|a.mp4") == []
+    assert _told("k", begin, "MATEND|", "MATEND|x|", "MATFILE|b.mp4", *names) == said
+
+
+def test_every_run_has_a_mark_of_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = Engine(monkeypatch, *[_file(tmp_path, "a.mp4", "1") + "MATEND|\n"] * 2)
+    marks = set()
+    for _ in range(2):
+        job, _statuses, _done = _job(tmp_path, ticket="plain")
+        assert job.state == "done"
+        printed = [a for flag, a in zip(engine.commands[-1], engine.commands[-1][1:]) if flag == "--print"]
+        (mark,) = {re.search(r"\|([0-9a-f]{32})\|", a)[1] for a in printed}
+        marks.add(mark)
+        assert [a.partition(":")[0] for a in printed] == ["video", "after_move", "after_video"]
+        assert mark not in job.tail_text() and "MATFILE|" in job.tail_text()
+    assert len(marks) == 2
+
+
+@pytest.mark.parametrize("length", ["5", "NA"])
+def test_missing_copy_of_a_video_is_not_missed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length: str) -> None:
+    """Two videos with one name: yt-dlp keeps the first. Equal title and length: nothing is missing."""
+    file = tmp_path / "a.mp4"
+    log = (_item_of(1, 2) + f'MATINFO|"1"|"t"|{length}\n[download] Destination: {file}\nMATFILE|{file}\n'
+           + _item_of(2, 2) + f'MATINFO|"2"|"t"|{length}\n[download] {file} has already been downloaded\nMATFILE|{file}\n')
+    Engine(monkeypatch, log)
+    job, statuses, _done = _job(tmp_path, playlist=True, ticket="plain")
+    assert statuses[-1] == ("download.status.done" if length == "5" else "download.status.partial")
+
+
+def test_episodes_that_are_all_called_the_same(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    file = tmp_path / "audio.mp3"
+    log = "".join(_item_of(i, 3) + f'MATINFO|"audio"|"Episode {i}"|NA\n[download] {file} has already been downloaded\nMATFILE|{file}\n'
+                  for i in (1, 2, 3))
+    Engine(monkeypatch, log)
+    job, statuses, _done = _job(tmp_path, playlist=True, ticket="plain")
+    assert statuses[-1] == "download.status.partial" and job.error_params == {"done": 1, "total": 3, "count": 2}
+
+
+def _title_args(args: list[str]) -> list[str]:
+    return [b for a, b in zip(args, args[1:]) if a == "--parse-metadata"]
+
+
+def _args(folder: Path | str, template: str, **kw) -> list[str]:
+    o = dl.DownloadOptions(**{"url": PAGE, "output_dir": Path(folder), "filename_template": template, "pick": PICK, **kw})
+    return dl.build_ytdlp_args(o, ytdlp=Path("y"), ffmpeg_dir=Path("f"), deno=Path("d"), run_code=dl.new_run_code() if o.pick else "")
+
+
+@pytest.mark.parametrize(("template", "kw"), [
+    ("", {}), ("%(title).80s [%(id)s].%(ext)s", {}), ("%(title)s.%(ext)s", {"pick": "", "ticket": "plain"}), ("film.%(ext)s", {})])
+def test_title_is_only_cut_when_the_app_made_the_name_longer(tmp_path: Path, template: str, kw: dict) -> None:
+    args = _args(tmp_path, template, **kw)
+    assert _title_args(args) == [] and "mat_title" not in args[args.index("-o") + 1]
+
+
+def _cut_title(args: list[str], title: str, video: str, rest: str) -> tuple[str, str]:
+    """(id, title) as yt-dlp would get them; *rest*: the name without the title."""
+    ids, cut, last = (a.partition(":^")[2] for a in _title_args(args))
+    m = re.search("^" + ids, video)
+    line = re.search("^" + cut, f"{rest}\u241f{title}")["mat_cut"]
+    found = re.search("^" + last, line)
+    return m["mat_a_id"] + m["mat_b_id"], found["mat_title"] if found else ""
+
+
+@pytest.mark.parametrize("folder", ["C:/v", "C:/" + "f" * 100])
+@pytest.mark.parametrize("letter", ["a", "ế", "e\u0302\u0301", "\U0001f600", "a\U0001f600", "ab\U0001f600c", "\n"])
+def test_title_takes_the_room_that_the_name_has(folder: str, letter: str) -> None:
+    rest, video = " [0123456789ab] (H.264)", "0123456789ab"
+    args = _args(folder, "%(title)s.%(ext)s", prefer_h264=True)
+    assert args[args.index("-o") + 1] == "%(mat_title|)s [%(mat_a_id|)s%(mat_b_id|)s] (H.264).%(ext)s"
+    title = letter * 300
+    got = _cut_title(args, title, video, rest)
+    units = len((got[1] + rest).encode("utf-16-le")) // 2
+    room = 207 if folder == "C:/v" else 259 - 1 - 103 - 48
+    assert got[0] == video and title.startswith(got[1]) and units <= room
+    assert units >= (room * 0.7 if "\U0001f600" in letter[1:] else room - 3)  # an odd letter before an emoji counts as two
+    for whole in ("Short: name", "Short: names", "Short \U0001f600", "Short\U0001f600x", "S\n", "a\u241fb", ""):
+        assert _cut_title(args, whole, video, rest) == (video, whole)
+
+
+@pytest.mark.parametrize(("video", "name"), [
+    ("x" * 80, "x" * 80), ("a" * 40 + "b" * 200 + "c" * 40, "a" * 40 + "c" * 40), ("", ""), ("0" * 41, "0" * 41)])
+def test_id_that_is_too_long_for_a_name(video: str, name: str) -> None:
+    assert _cut_title(_args("C:/v", "%(title)s.%(ext)s"), "t", video, "")[0] == name
+
+
+def test_half_files_of_a_video_with_an_error_are_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelled after the error, before anything else came."""
+    file, half = tmp_path / "a.mp4", ["a.mp4.part", "a.mp4.ytdl", "a.mp4.part-Frag2.part"]
+    log = f'MATINFO|"1"|"t"|5\n[download] Destination: {file}\nERROR: Invalid argument\n[download] Destination: {tmp_path / "b.mp4"}'
+    Engine(monkeypatch, log)
+    job = dl.DownloadJob("j", dl.DownloadOptions(url=PAGE, output_dir=tmp_path, ticket="plain", playlist=True))
+
+    def look(line: str) -> None:
+        if line.startswith("ERROR"):
+            for name in [*half, "b.mp4.part"]:
+                (tmp_path / name).write_bytes(b"x")
+            job.cancel()
+
+    job.log_line.connect(look)
+    job.run()
+    assert job.state == "cancelled" and [p.name for p in tmp_path.iterdir()] == ["b.mp4.part"]
+
+
+@pytest.mark.parametrize(("template", "fields"), [
+    ("", []), ("%(title)s [%(id)s].%(ext)s", []), ("C:/Films (2024),3 (x86)/%(title)s.%(ext)s", []), ("%(id)s/%(title)s.%(ext)s", ["id"]), ("D:\\%(id).2s\\%(ext)s.x", ["id"]),
+    ("%(uploader,channel|x)s/%(playlist_title)s/%(id)s.%(ext)s", ["uploader", "channel", "playlist_title"])])
+def test_fields_that_name_a_folder_are_checked(tmp_path: Path, template: str, fields: list[str]) -> None:
+    for kw in ({}, {"pick": ""}):
+        checks = [a for a in _title_args(_args(tmp_path, template, **kw)) if a.startswith("_%(")]
+        assert [re.match(r"_%\((\w+)\)s:", a)[1] for a in checks] == fields
+        for name, check in zip(fields, checks):
+            rx = check.partition(":")[2]
+            for value, changed in ((".", True), ("..", True), ("..x\ny", True), ("\x01.\x02.", True), ("...", True),
+                                   ("\n -..", True), ("\n_..", True), ("\n - ..\n", True), ("-aqz_KE.b", False), ("_bpKQ-x", False), ("-", False), (".net", False), ("a..b", False), ("", False), ("NA", False)):
+                m = re.search(rx, f"_{value}")
+                assert (m[name] if m else None) == (f"_{value}" if changed else None), value
+
+
+def test_blocked_copy_of_an_earlier_item(tmp_path: Path) -> None:
+    """The second item has the name and the id of the first, and something of it was stopped."""
+    job, file, tr = _started(tmp_path, playlist=True), tmp_path / "a.mp4", dl._ProgressTracker()
+    for line in ("[download] Downloading item 1 of 2", 'MATINFO|"1"|"t"|5', f"[download] Destination: {file}", f"MATFILE|{file}",
+                 "[download] Downloading item 2 of 2", 'MATINFO|"1"|"t"|5', f"[download] {file} has already been downloaded",
+                 f"MATFILE|{file}"):
+        job._handle_line(line, tr)
+        file.write_bytes(b"whole")
+    job._item_blocked = True
+    job._end_of_item()
+    assert file.read_bytes() == b"whole" and set(job.output_paths) == {str(file)} and job._count.done == 1
+
+
+def test_name_that_is_free_again(tmp_path: Path) -> None:
+    """An earlier job made a file of this name and the user has deleted it: the new one belongs to the new job. Windows
+    gives it the time of creation of the old one."""
+    tr = dl._ProgressTracker()
+    first, file = _started(tmp_path), tmp_path / "Film.mp4"
+    first._handle_line(f"[download] Destination: {file}", tr)
+    file.write_bytes(b"x")
+    first.output_paths = [str(file)]
+    dl._claims.finish(first._number, {dl._path_key(file)})
+    file.unlink()
+    job = _started(tmp_path)
+    job._started_at = time.time()
+    job._handle_line(f"[download] Destination: {file}", tr)
+    file.write_bytes(b"x")
+    assert job._own(file)
+    job._cleanup_after_cancel()
+    assert not file.exists()
+    dl._claims.finish(job._number, set())
+    assert not any(jobs.keys() & {first._number, job._number} for jobs in dl._claims._files.values())
+
+
+def test_blocked_item_that_was_there_before(tmp_path: Path) -> None:
+    """yt-dlp calls it "already downloaded" and something else of the item was stopped: the file is the user's."""
+    job, file = _started(tmp_path), _old(tmp_path / "a.mp4")
+    for line in (f"[download] {file} has already been downloaded", f"MATFILE|{file}"):
+        job._handle_line(line, dl._ProgressTracker())
+    job._item_blocked = True
+    job._end_of_item()
+    assert file.read_bytes() == b"mine" and job.output_paths == [str(file)]
+
+
+@pytest.mark.parametrize("playlist", [False, True])
+def test_blocked_twice(playlist: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A half file must not be there at the second try: yt-dlp would call it "already downloaded"."""
+    mine = _old(tmp_path / "mine.mp4")
+    trace = "[download] Got error: MATPICK blocked: 127.0.0.2. Retrying fragment 1\n"
+    log = f"[download] Destination: {tmp_path / 'a.mp4'}\n{trace}MATFILE|{tmp_path / 'a.mp4'}\n"
+    real = dl.DownloadJob._run_ytdlp
+
+    def run(self, args) -> int:
+        rc = real(self, args)
+        assert not (tmp_path / "a.mp4").exists()
+        (tmp_path / "a.mp4").write_text("half")
+        return rc
+
+    monkeypatch.setattr(dl.DownloadJob, "_run_ytdlp", run)
+    for _ in range(2):
+        Engine(monkeypatch, log)
+        job, _statuses, done = _job(tmp_path, playlist=playlist, ticket=f"matpick:gen:{'a' * 12}-1-:{PAGE}")
+        assert (job.state, job.error_key, done) == ("failed", errors.SCAN_UNSAFE, [])
+        assert list(tmp_path.iterdir()) == [mine]

@@ -5,7 +5,7 @@
 .DESCRIPTION
     All heavy I/O happens on a local drive (-WorkRoot, default %LOCALAPPDATA%\mat-build) because the
     repository may live on Google Drive (slow, files get locked). Only the final artifacts are copied
-    to <repo>\dist:
+    to -DistDir (default <repo>\dist), where they replace those of an earlier build:
         Multimedia-Auto-Tool-Setup-<ver>.exe        (+ .sha256)
         Multimedia-Auto-Tool-<ver>-portable.zip     (+ .sha256)
         ffmpeg-source-<commit>.tar.gz               (+ .sha256, only with -WithFfmpegSource)
@@ -26,6 +26,8 @@
     Path to ISCC.exe. Default: PATH, then the usual Inno Setup 6 install folders.
 .PARAMETER WorkRoot
     Local scratch folder (PyInstaller work/dist, installer output, zip staging).
+.PARAMETER DistDir
+    Folder for the final artifacts. Name another one for a trial build, to keep the files in <repo>\dist.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\build.ps1
@@ -39,7 +41,8 @@ param(
     [switch]$WithFfmpegSource,
     [string]$Python = "",
     [string]$ISCC = "",
-    [string]$WorkRoot = (Join-Path $env:LOCALAPPDATA "mat-build")
+    [string]$WorkRoot = (Join-Path $env:LOCALAPPDATA "mat-build"),
+    [string]$DistDir = ""
 )
 
 Set-StrictMode -Version Latest
@@ -52,7 +55,7 @@ $Version = (Get-Content -Raw -LiteralPath (Join-Path $Repo "VERSION")).Trim()
 if ($Version -notmatch '^(\d+\.\d+\.\d+)') { throw "VERSION '$Version' does not start with x.y.z" }
 $VersionNum = $Matches[1]
 $EnginesSrc = Join-Path $Repo "build\engines"
-$DistDir = Join-Path $Repo "dist"
+if (-not $DistDir) { $DistDir = Join-Path $Repo "dist" }
 $EngineFiles = @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "deno.exe")
 $SetupName = "Multimedia-Auto-Tool-Setup-$Version.exe"
 $ZipName = "Multimedia-Auto-Tool-$Version-portable.zip"
@@ -233,10 +236,13 @@ try {
                 if ($toc -notmatch ("'" + [regex]::Escape($mod) + "'")) { $missingMods += $mod }
             }
         if ($missingMods.Count -gt 0) { throw "modules missing from the bundle: $($missingMods -join ', ')" }
-        # yt-dlp plugins under resources\ are data files read by yt-dlp.exe, not modules of the app.
-        $plugin = Join-Path $PyiDist "$AppFolder\_internal\resources\ytdlp_plugins\mat\yt_dlp_plugins\extractor\mat_threads.py"
-        if (-not (Test-Path -LiteralPath $plugin)) { throw "yt-dlp plugin missing from the bundle: $plugin" }
         Write-Host "    bundle contains every mat.* module"
+    }
+
+    Invoke-Step "yt-dlp plugins in the bundle" {
+        # Data files read by yt-dlp.exe, not modules of the app: nothing above notices a missing or broken one.
+        Invoke-Native $py @((Join-Path $Repo "scripts\check_plugins.py"), (Join-Path $PyiDist $AppFolder),
+            "--ytdlp", (Join-Path $EnginesLocal "yt-dlp.exe"), "--deno", (Join-Path $EnginesLocal "deno.exe"))
     }
 
     Invoke-Step "Inno Setup" {
@@ -274,8 +280,8 @@ try {
         if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
         Invoke-Native $py @((Join-Path $Repo "scripts\make_portable_zip.py"), $root, $zip, "--require",
             "$AppFolder.exe", "portable.txt", "licenses/THIRD-PARTY-NOTICES.md", "licenses/GPL-3.0.txt",
-            "engines/ffmpeg.exe", "engines/yt-dlp.exe", "engines/deno.exe", "engines/ffprobe.exe",
-            "_internal/resources/ytdlp_plugins/mat/yt_dlp_plugins/extractor/mat_threads.py")
+            "engines/ffmpeg.exe", "engines/yt-dlp.exe", "engines/deno.exe", "engines/ffprobe.exe")
+        Invoke-Native $py @((Join-Path $Repo "scripts\check_plugins.py"), $zip)
     }
 
     Invoke-Step "SHA-256 + copy to dist/" {

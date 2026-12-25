@@ -33,7 +33,15 @@ from PySide6.QtWidgets import (
 
 from mat.core.i18n import tr
 from mat.ui import merge_logic as logic
-from mat.ui.widgets.common import ElidedLabel, cover_pixmap, placeholder_pixmap, set_icon, set_prop, themed_icon
+from mat.ui.widgets.common import (
+    ElidedLabel,
+    PlainLabel,
+    cover_pixmap,
+    placeholder_pixmap,
+    set_icon,
+    set_prop,
+    themed_icon,
+)
 from mat.ui.widgets.sortable_list import start_row_drag
 
 THUMB_W, THUMB_H = 72, 40
@@ -112,7 +120,7 @@ class MediaRow(QFrame):
         self.grip = QLabel(self)
         self.grip.setFixedSize(14, 20)
         root.addWidget(self.grip, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.index_label = QLabel(self)
+        self.index_label = PlainLabel(parent=self)
         self.index_label.setObjectName("rowIndex")
         self.index_label.setFixedWidth(22)
         self.index_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -128,7 +136,7 @@ class MediaRow(QFrame):
         self.name_label = ElidedLabel(os.path.basename(self.path), Qt.TextElideMode.ElideMiddle, self)
         self.name_label.setObjectName("rowName")
         top.addWidget(self.name_label, 1)
-        self.length_label = QLabel(self)
+        self.length_label = PlainLabel(parent=self)
         self.length_label.setObjectName("rowLength")
         top.addWidget(self.length_label, 0)
         mid.addLayout(top)
@@ -138,7 +146,7 @@ class MediaRow(QFrame):
         self.meta_label = ElidedLabel("", parent=self)
         self.meta_label.setObjectName("rowMeta")
         bottom.addWidget(self.meta_label, 1)
-        self.lbl_from = QLabel(self)
+        self.lbl_from = PlainLabel(parent=self)
         self.lbl_from.setObjectName("rowTrimLabel")
         bottom.addWidget(self.lbl_from)
         self.trim_start = QLineEdit(self)
@@ -147,7 +155,7 @@ class MediaRow(QFrame):
         self.trim_start.textEdited.connect(self._on_trim_edited)
         self.trim_start.editingFinished.connect(self._normalize)
         bottom.addWidget(self.trim_start)
-        self.lbl_to = QLabel(self)
+        self.lbl_to = PlainLabel(parent=self)
         self.lbl_to.setObjectName("rowTrimLabel")
         bottom.addWidget(self.lbl_to)
         self.trim_end = QLineEdit(self)
@@ -341,7 +349,7 @@ class MediaSlot(QFrame):
         root.addWidget(self.thumb, 0, Qt.AlignmentFlag.AlignVCenter)
         mid = QVBoxLayout()
         mid.setSpacing(2)
-        self.role_label = QLabel(self)
+        self.role_label = PlainLabel(parent=self)
         self.role_label.setObjectName("slotRole")
         mid.addWidget(self.role_label)
         self.name_label = ElidedLabel("", Qt.TextElideMode.ElideMiddle, self)

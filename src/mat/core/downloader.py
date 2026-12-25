@@ -19,9 +19,13 @@ Shared process infrastructure (also used by ``converter`` and ``hwaccel``):
 from __future__ import annotations
 
 import collections
+import contextlib
+import itertools
+import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -29,13 +33,14 @@ import threading
 import time
 import traceback
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
-from mat.core import engines, errors, paths, trust
+from mat.core import engines, errors, pagepick, paths, platforms, trust
 from mat.core.errors import MatError
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -62,14 +67,34 @@ PROGRESS_TEMPLATE = (
 )
 FILE_MARKER = "MATFILE|"
 INFO_MARKER = "MATINFO|"
+END_MARKER = "MATEND|"
 PRINT_FILEPATH = "after_move:" + FILE_MARKER + "%(filepath)s"
-PRINT_INFO = "before_dl:" + INFO_MARKER + "%(id)s|%(title)s"
+PRINT_INFO = "video:" + INFO_MARKER + "%(id)j|%(title)j|%(duration)j"  # JSON: a line break in a title starts no line of its own
+PRINT_END = "after_video:" + END_MARKER  # also after an error, but not after one that yt-dlp did not expect
 
 PROBE_TIMEOUT = 60.0
+ANALYZE_TIMEOUT = 600.0  # inside a download, which can be cancelled: a long list takes minutes to read
+SCAN_TIMEOUT = 60.0  # the plugin stops by itself after 30 s; the rest is for starting yt-dlp
+# Committed memory of yt-dlp and everything it starts (deno, ffmpeg). Any site can answer without end, and yt-dlp keeps
+# it all. Room for deno on purpose: YouTube takes 420 MB in all, and with less than 400 MB yt-dlp still ends well, only
+# with some formats missing.
+PROBE_MEMORY = 1 << 30
+DOWNLOAD_MEMORY = 2 << 30
+END_AFTER_ERROR = 10.0  # seconds from the error of the page plugin to the end of yt-dlp
+STATUS_SCANNING = "download.status.scanning"
+STATUS_DOWNLOADING = "download.status.downloading"
+MAX_ENGINE_OUTPUT = 64 << 20  # bytes of stdout, and of stderr, kept by ProcessTree.communicate
+_PLUGIN_FAILED = "ERROR: [mat:page]"  # nothing more comes after this line
 PLUGIN_DIR_NAME = "ytdlp_plugins"  # under resources/: <dir>/<package>/yt_dlp_plugins/extractor/*.py
 _RATE_LIMIT_RE = re.compile(r"^\d+(\.\d+)?[KMGkmg]?$")
 _TEMPLATE_ID_RE = re.compile(r"(?<!%)(?:%%)*%\(id\)s")  # "%%(id)s" is plain text; "%(id).5s" is cut
 _URL_RE = re.compile(r"^(https?|ftp)://\S+$", re.IGNORECASE)
+
+
+def clean_link(url: str) -> str:
+    """Pure. *url* without spaces around it, ``http`` in small letters: phones write ``Https://``."""
+    scheme, sep, rest = url.strip().partition("://")
+    return scheme.lower() + sep + rest if sep else scheme
 
 
 # =============================================================================
@@ -93,6 +118,10 @@ class DownloadOptions:
     filename_template: str = "%(title).80s [%(id)s].%(ext)s"
     rate_limit: str = ""  # --limit-rate 5M ; "" = unlimited
     prefer_h264: bool = False  # video mode only: the result is always MP4 with H.264 + AAC-LC
+    # a video chosen from a page (core.pagepick): PickInfo.key and PickInfo.own_url. No subtitles, cover or playlist then
+    pick: str = ""
+    pick_url: str = ""
+    ticket: str = ""  # MediaInfo.ticket of the same link, as it is; "" = not analyzed. Never together with pick
 
     @property
     def wants_h264(self) -> bool:
@@ -100,8 +129,8 @@ class DownloadOptions:
 
     @property
     def names_have_id(self) -> bool:
-        """The template has the whole ``%(id)s``: the same file name means the same video."""
-        return not self.filename_template or bool(_TEMPLATE_ID_RE.search(self.filename_template))
+        """The names have the whole ``%(id)s``: the same file name means the same video."""
+        return bool(self.pick) or not self.filename_template or bool(_TEMPLATE_ID_RE.search(self.filename_template))
 
     @classmethod
     def from_settings(cls, url: str, s: "Settings") -> "DownloadOptions":
@@ -158,6 +187,10 @@ class MediaInfo:
     entries: int  # number of items for a playlist, 1 otherwise
     available_heights: tuple[int, ...]  # descending, from formats that have video
     raw: dict  # original yt-dlp -J JSON
+    picks: tuple[pagepick.PickInfo, ...] = ()  # videos found on a page, best first; empty for every other link
+    ticket: str = ""  # how to download this link; goes to DownloadOptions.ticket as it is
+    notice: str = ""  # i18n key of a warning
+    scan_cut: bool = False  # the ticket is there because the scan did not end (pagepick.Outcome.cut)
 
 
 @dataclass(frozen=True)
@@ -223,6 +256,7 @@ def format_selector(mode: Mode, quality: Quality, container: Container, prefer_h
 _NOT_OLD_CODEC = "".join(f"[vcodec!^=?{c}]" for c in ("vp8", "vp08", "theora", "h263", "s263", "mp4v"))
 H264_SUFFIX = " (H.264)"
 _TEMPLATE_EXT_RE = re.compile(r"\.(?:%\(ext\b[^)]*\)[^A-Za-z\\/]*[A-Za-z]|mp4|m4v|mov|mkv|webm)$", re.IGNORECASE)
+_ANY_EXT_RE = re.compile(r"\.(?:%\(ext\b[^)]*\)[^A-Za-z\\/]*[A-Za-z]|[A-Za-z][A-Za-z0-9]{1,4})$")
 
 
 def h264_template(template: str) -> str:
@@ -235,6 +269,56 @@ def h264_template(template: str) -> str:
     m = _TEMPLATE_EXT_RE.search(template)
     stem, ext = (template[: m.start()], m.group(0)) if m else (template, ".%(ext)s")
     return template if stem.endswith(H264_SUFFIX) else f"{stem}{H264_SUFFIX}{ext}"
+
+
+def id_template(template: str) -> str:
+    """Pure. *template* with ``[%(id)s]`` before the extension, unless it has the whole id already.
+
+    For the videos of one page: they often share its title, and ``--no-overwrites`` keeps only the first of a name."""
+    if _TEMPLATE_ID_RE.search(template):
+        return template
+    m = _ANY_EXT_RE.search(template)
+    at = m.start() if m else len(template)
+    return f"{template[:at]} [%(id)s]{template[at:]}"
+
+
+_TITLE_RE = re.compile(r"%\((?:full)?title\b[^)]*\)[^A-Za-z%]*[sSB]")
+_NAME_MAX, _PATH_MAX = 255, 259  # characters as Windows counts them (UTF-16): of a file name, of a whole path
+_TEMP_TAIL = 48  # room for the longest ending of a half file: ".fhls-1080-audio.webm.part-Frag12345.part"
+_CUT = "\u241f"  # between the rest of the name and the title; in no name
+_BIG, _SMALL = "[\U00010000-\U0010ffff]", "[^\U00010000-\U0010ffff]"  # an emoji counts as two
+
+
+def fit_title(template: str, folder: str | Path) -> tuple[str, list[str]]:
+    """Pure. (*template* whose title is cut to what the rest of the name leaves, the arguments that do so).
+
+    ``%(title).200s`` cannot: it counts an emoji as one, and only yt-dlp knows how long the other fields are. So it first
+    writes the rest and then the title in one line, keeps as much of that as a name may have, and takes the title from
+    there. The id, which is what makes the name unique, stays; only the middle of one that is over 80 long is left out."""
+    ext = _ANY_EXT_RE.search(template)
+    stem, end = (template[:ext.start()], ext.group()) if ext else (template, "")
+    titles = list(_TITLE_RE.finditer(stem))
+    if not titles:
+        return template, []
+    title = titles[-1]
+    head, tail = (part.replace("%(id)s", "%(mat_a_id|)s%(mat_b_id|)s") for part in (stem[:title.start()], stem[title.end():]))
+    room = min(_NAME_MAX, _PATH_MAX - 1 - len(os.path.abspath(folder))) - _TEMP_TAIL
+    pairs = max(room, 60) // 2  # a folder that is too long by itself is no reason to leave nothing of the title
+    line = f"{head}{tail}{_CUT}{title.group()}".replace(":", "\\:")
+    args = [r"%(id)s:^(?P<mat_a_id>[\s\S]{0,40})[\s\S]*?(?P<mat_b_id>[\s\S]{0,40})$",
+            f"{line}:^(?P<mat_cut>(?:{_SMALL}{{2}}|{_BIG}|{_SMALL}(?={_BIG}|\\Z)){{0,{pairs}}})",
+            rf"%(mat_cut)s:^[^{_CUT}]*{_CUT}(?P<mat_title>[\s\S]*)"]
+    return f"{head}%(mat_title|)s{tail}{end}", [a for one in args for a in ("--parse-metadata", one)]
+
+
+def _stay_inside(template: str) -> list[str]:
+    """Pure. Arguments that put a ``_`` before a value that is ``.`` or begins with ``..``, for the fields that name a folder
+    in *template*: a page with the id ``..`` would have its file one folder higher. yt-dlp lets such a value through."""
+    folder = template[:max(template.rfind("/"), template.rfind("\\")) + 1]
+    lead, odd = r"[\x00-\x20\x7f_-]*\.", r"[\x00-\x1f\x7f]*\."  # yt-dlp leaves these characters out later
+    names = re.findall(r"(?:^|,)([a-z]\w*)", ",".join(re.findall(r"%\(([^)]*)\)", folder)), re.ASCII)
+    return [a for name in dict.fromkeys(names)
+            for a in ("--parse-metadata", rf"_%({name})s:^(?P<{name}>_{lead}(?:{odd}[\s\S]*)?)$")]
 
 
 def _valid_rate_limit(value: str) -> bool:
@@ -255,16 +339,30 @@ def _plugin_args(plugin_dir: Path | str | None) -> list[str]:
     return ["--plugin-dirs", str(plugin_dir)] if plugin_dir else []
 
 
+def _marked(text: str, mark: str) -> str:
+    return text.replace("|", f"|{mark}|", 1) if mark else text
+
+
 def build_ytdlp_args(
-    opts: DownloadOptions, *, ytdlp: Path, ffmpeg_dir: Path, deno: Path, plugin_dir: Path | str | None = None
+    opts: DownloadOptions, *, ytdlp: Path, ffmpeg_dir: Path, deno: Path, plugin_dir: Path | str | None = None,
+    run_code: str = "", mark: str = "",
 ) -> list[str]:
     """Pure. Full yt-dlp command line (``args[0]`` is the executable).
 
     *plugin_dir* (see :func:`ytdlp_plugin_dir`) adds ``--plugin-dirs <dir>``; ``None`` leaves it out.
+    *run_code* (:func:`new_run_code`) is needed for a chosen video or a ticket of the page plugin; ``ValueError`` when it is
+    missing, or when ``pick`` / ``ticket`` do not belong to the link.
+    *mark* (:func:`new_run_code`) goes into every line that yt-dlp prints for the app, see :class:`_OwnLines`.
     """
+    source = pagepick.source(opts.url, opts.pick, opts.pick_url, opts.ticket)
+    if opts.pick:
+        opts = replace(opts, playlist=False, subtitles=False, embed_thumbnail=False)
     template = opts.filename_template or "%(title).80s [%(id)s].%(ext)s"
-    if opts.wants_h264:
-        template = h264_template(template)
+    inside = _stay_inside(template)
+    named = id_template(template) if opts.pick else template
+    longer = named != template
+    template = h264_template(named) if opts.wants_h264 else named
+    template, fit = fit_title(template, opts.output_dir) if longer else (template, [])
     args: list[str] = [
         str(ytdlp),
         *trust.YTDLP_ARGS,
@@ -282,14 +380,18 @@ def build_ytdlp_args(
         str(opts.output_dir),
         "-o",
         template,
+        *inside,
+        *fit,
         "--no-overwrites",
         "--windows-filenames",
         "--encoding",
         "utf-8",
         "--print",
-        PRINT_INFO,
+        _marked(PRINT_INFO, mark),
         "--print",
-        PRINT_FILEPATH,
+        _marked(PRINT_FILEPATH, mark),
+        "--print",
+        _marked(PRINT_END, mark),
         # --print implies --quiet/--simulate; restore normal output (status lines) and downloading
         "--no-quiet",
         "--no-simulate",
@@ -320,8 +422,24 @@ def build_ytdlp_args(
         args += ["--cookies", str(opts.cookies_file)]
     if opts.rate_limit and _valid_rate_limit(opts.rate_limit):
         args += ["--limit-rate", opts.rate_limit.strip()]
-    args += ["--", opts.url.strip()]
-    return args
+    if source is None:
+        return [*args, "--", opts.url.strip()]
+    # yt-dlp leaves out a part it cannot get and calls that a success; the guard may be what refused it
+    return [*args, "--abort-on-unavailable-fragments", "--playlist-items", source.items,
+            *pagepick.extractor_args(run_code, want=source.want), "--", pagepick.with_run(source.link, run_code)]
+
+
+def new_run_code() -> str:
+    """Proves to the page plugin that the app, and not a page, started it. New for every process, never stored or logged."""
+    return secrets.token_hex(16)
+
+
+def build_scan_args(url: str, run_code: str, *, known: str = "", ytdlp: Path, deno: Path, cookies_file: str = "",
+                    plugin_dir: Path | str) -> list[str]:
+    """Pure. ``yt-dlp -J`` of the page plugin: the videos of the page *url*. *known*: see :func:`pagepick.needs_scan`."""
+    args = build_probe_args("", True, ytdlp=ytdlp, deno=deno, cookies_file=cookies_file, plugin_dir=plugin_dir)[:-2]
+    return [*args, *pagepick.extractor_args(run_code, known=known),
+            "--", pagepick.with_run(f"matpick:scan:{url.strip()}", run_code)]
 
 
 def build_probe_args(
@@ -332,8 +450,10 @@ def build_probe_args(
     deno: Path,
     cookies_file: str = "",
     plugin_dir: Path | str | None = None,
+    flat: bool = False,
 ) -> list[str]:
-    """Pure. ``yt-dlp -J`` command (``--flat-playlist`` for playlists, else ``--no-playlist``).
+    """Pure. ``yt-dlp -J`` command (``--flat-playlist`` for playlists, else ``--no-playlist``; *flat*: both, so that a
+    link that is only a list is not opened video by video).
 
     *plugin_dir* adds ``--plugin-dirs <dir>`` (see :func:`ytdlp_plugin_dir`).
     """
@@ -343,6 +463,8 @@ def build_probe_args(
     ]
     args += _plugin_args(plugin_dir)
     args.append("--flat-playlist" if playlist else "--no-playlist")
+    if flat and not playlist:
+        args.append("--flat-playlist")
     if cookies_file:
         args += ["--cookies", str(cookies_file)]
     args += ["--", url.strip()]
@@ -559,7 +681,8 @@ class _WinJob:
         self._lock = threading.Lock()
 
     @classmethod
-    def for_process(cls, proc: subprocess.Popen) -> "_WinJob | None":
+    def for_process(cls, proc: subprocess.Popen, memory: int = 0) -> "_WinJob | None":
+        """*memory*: bytes all processes of the job may commit together, 0 = no limit."""
         if sys.platform != "win32":
             return None
         try:
@@ -569,6 +692,9 @@ class _WinJob:
                 return None
             info = EXTENDED()
             info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if memory:
+                info.BasicLimitInformation.LimitFlags |= 0x200  # JOB_OBJECT_LIMIT_JOB_MEMORY
+                info.JobMemoryLimit = memory
             if not k32.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
                 k32.CloseHandle(h)
                 return None
@@ -698,8 +824,9 @@ class ProcessTree:
     """
 
     def __init__(self, args: list[str], *, stdout: Any = subprocess.PIPE, stderr: Any = subprocess.STDOUT,
-                 cwd: str | os.PathLike[str] | None = None, ca_bundle: bool = False) -> None:
-        """*ca_bundle*: for yt-dlp, see :mod:`mat.core.trust`; *args* must then hold absolute paths only."""
+                 cwd: str | os.PathLike[str] | None = None, ca_bundle: bool = False, memory: int = 0) -> None:
+        """*ca_bundle*: for yt-dlp, see :mod:`mat.core.trust`; *args* must then hold absolute paths only.
+        *memory*: limit in bytes for the whole tree (:data:`PROBE_MEMORY`), 0 = none."""
         self.args = args
         kw = engines.popen_kwargs()
         # Private TEMP per process tree: yt-dlp.exe is a PyInstaller onefile exe that unpacks ~30 MB into
@@ -717,6 +844,8 @@ class ProcessTree:
             self.args = args = trust.without_ytdlp_args(args)
         suspended = sys.platform == "win32"
         if suspended:
+            with contextlib.suppress(Exception):
+                _WinJob._load()  # takes 80 ms the first time: if the app died then, the suspended child would stay forever
             # Start suspended, join the job, then resume: otherwise a fast child (the PyInstaller bootloader
             # of yt-dlp.exe) can spawn its own child before it is in the job, and that one would survive kill().
             kw["creationflags"] = kw.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED
@@ -734,7 +863,7 @@ class ProcessTree:
                 _remove_private_tmp(self._tmp)
             raise
         try:
-            self._job = _WinJob.for_process(self.proc)
+            self._job = _WinJob.for_process(self.proc, memory)
         finally:
             if suspended:
                 _resume_process(self.proc)
@@ -772,27 +901,69 @@ class ProcessTree:
         if tmp is not None:
             _remove_private_tmp(tmp)
 
-    def communicate(self, timeout: float) -> tuple[bytes, bytes]:
-        """Like ``Popen.communicate`` but kills the whole tree on timeout (then re-raises)."""
+    def communicate(self, timeout: float, *, cancel: threading.Event | None = None,
+                    last_words: bytes = b"") -> tuple[bytes, bytes]:
+        """Like ``Popen.communicate``, but kills the whole tree on timeout (then re-raises), when *cancel* is set
+        (:class:`MatError` ``error.cancelled``) and when it prints more than :data:`MAX_ENGINE_OUTPUT` (``error.generic``).
+
+        *last_words*: a process that prints this has failed and must end within :data:`END_AFTER_ERROR`."""
+        deadline = time.monotonic() + timeout
+        kept: tuple[bytearray, bytearray] = (bytearray(), bytearray())
+        too_much, failing = threading.Event(), threading.Event()
+
+        def read(stream: Any, text: bytearray) -> None:
+            with contextlib.suppress(OSError, ValueError):
+                while chunk := stream.read1(1 << 16):
+                    if len(text) + len(chunk) > MAX_ENGINE_OUTPUT:
+                        too_much.set()
+                        self.kill()
+                        return
+                    text += chunk
+                    if last_words and last_words in text[-len(chunk) - len(last_words):]:
+                        failing.set()
+
+        pairs = [(s, k) for s, k in zip((self.proc.stdout, self.proc.stderr), kept) if s is not None]
+        readers = [threading.Thread(target=read, args=pair, daemon=True) for pair in pairs]
+        for t in readers:
+            t.start()
+        hurried = False
         try:
-            out, err = self.proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            self.kill()
-            try:
-                self.proc.communicate(timeout=10)
-            except (subprocess.TimeoutExpired, ValueError):
-                pass
-            raise
+            while self.proc.poll() is None or any(t.is_alive() for t in readers):
+                if cancel is not None and cancel.is_set():
+                    raise MatError(errors.CANCELLED)
+                if failing.is_set() and not hurried:
+                    hurried, deadline = True, min(deadline, time.monotonic() + END_AFTER_ERROR)
+                if time.monotonic() >= deadline:
+                    if not hurried:
+                        raise subprocess.TimeoutExpired(self.args, timeout)
+                    break
+                busy = next((t for t in readers if t.is_alive()), None)
+                if busy is not None:
+                    busy.join(0.05)
+                else:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        self.proc.wait(0.05)
         finally:
-            if self.proc.poll() is not None:
-                self.close()
-        return out or b"", err or b""
+            if self.proc.poll() is None or any(t.is_alive() for t in readers):
+                self.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.proc.wait(10)
+                for t in readers:
+                    t.join(1)
+            self.close()
+            for t, (stream, _text) in zip(readers, pairs):
+                if not t.is_alive():
+                    stream.close()
+        if too_much.is_set():
+            raise MatError(errors.GENERIC, f"{Path(self.args[0]).name} printed more than {MAX_ENGINE_OUTPUT >> 20} MB")
+        return bytes(kept[0]), bytes(kept[1])
 
 
-def run_engine(args: list[str], timeout: float, *, ca_bundle: bool = False) -> subprocess.CompletedProcess[bytes]:
-    """Run an engine to completion (stdout/stderr captured), killing the tree on timeout."""
-    pt = ProcessTree(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, ca_bundle=ca_bundle)
-    out, err = pt.communicate(timeout)
+def run_engine(args: list[str], timeout: float, *, ca_bundle: bool = False, memory: int = 0,
+               cancel: threading.Event | None = None, last_words: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+    """Run an engine to completion (stdout/stderr captured), killing the tree on timeout. See :class:`ProcessTree`."""
+    pt = ProcessTree(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, ca_bundle=ca_bundle, memory=memory)
+    out, err = pt.communicate(timeout, cancel=cancel, last_words=last_words)
     return subprocess.CompletedProcess(args, pt.proc.returncode, out, err)
 
 
@@ -851,37 +1022,101 @@ def _engine_paths() -> tuple[Path, Path, Path]:
     return found["yt-dlp"], found["ffmpeg"].parent, found["deno"]
 
 
-def probe(url: str, playlist: bool = False, cookies_file: str = "", timeout: float = PROBE_TIMEOUT) -> MediaInfo:
-    """Blocking ``yt-dlp -J``; call only from a worker thread. Raises :class:`DownloadError`."""
+def _hide(text: str, run_code: str) -> str:
+    return text.replace(run_code, "*") if run_code else text
+
+
+def _read_json(args: list[str], timeout: float, cancel: threading.Event | None, run_code: str = "") -> tuple[dict | None, str]:
+    """``(result, "")`` or ``(None, what yt-dlp said)`` of a ``yt-dlp -J`` command."""
     import json
 
-    url = url.strip()
-    if not is_valid_url(url):
-        raise DownloadError(errors.INVALID_URL, url, url=url)
-    ytdlp, _ffdir, deno = _engine_paths()
-    cookies = private_cookies_copy(cookies_file)
-    args = build_probe_args(
-        url, playlist, ytdlp=ytdlp, deno=deno, cookies_file=str(cookies or ""), plugin_dir=ytdlp_plugin_dir()
-    )
-    log.info("probe: %s", url)
     try:
-        res = run_engine(args, timeout, ca_bundle=True)
+        res = run_engine(args, timeout, ca_bundle=True, memory=PROBE_MEMORY, cancel=cancel,
+                         last_words=_PLUGIN_FAILED.encode() if run_code else b"")
     except subprocess.TimeoutExpired as exc:
         raise DownloadError(errors.TIMEOUT, f"yt-dlp -J timed out after {timeout:.0f}s") from exc
     except OSError as exc:
         raise DownloadError(errors.ENGINE_MISSING, str(exc), name="yt-dlp") from exc
-    finally:
-        _drop_file(cookies)
-    out, err = _decode(res.stdout), _decode(res.stderr)
+    out, err = _decode(res.stdout), _hide(_decode(res.stderr), run_code)
     if res.returncode != 0 or not out.strip():
-        raw = (err or out).strip()
-        key, params = errors.classify_ytdlp_failure(raw, url)
-        raise DownloadError(key, raw, **params)
+        return None, (err or out[-4000:]).strip()
     try:
         data = json.loads(out)
-    except ValueError as exc:
-        raise DownloadError(errors.GENERIC, out[-4000:] + "\n" + err) from exc
-    return parse_media_info(data, url)
+    except (ValueError, RecursionError) as exc:
+        raise DownloadError(errors.GENERIC, _hide(out[-4000:], run_code) + "\n" + err) from exc
+    if not isinstance(data, dict):
+        raise DownloadError(errors.GENERIC, out[-4000:] + "\n" + err)
+    return data, ""
+
+
+def _scan(url: str, known: str, cookies: str, cancel: threading.Event | None) -> tuple[pagepick.Scan, str]:
+    """Second pass: the videos of the page, and what yt-dlp said when it failed. Raises only when cancelled."""
+    ytdlp, _ffdir, deno = _engine_paths()
+    plugins = ytdlp_plugin_dir()
+    if plugins is None:
+        return pagepick.failed_scan(""), "the page plugin is missing"
+    code = new_run_code()
+    args = build_scan_args(url, code, known=known, ytdlp=ytdlp, deno=deno, cookies_file=cookies, plugin_dir=plugins)
+    try:
+        data, raw = _read_json(args, SCAN_TIMEOUT, cancel, code)
+    except MatError as exc:
+        if exc.key == errors.CANCELLED:
+            raise
+        slow = exc.key == errors.TIMEOUT
+        return pagepick.Scan(code="slow") if slow else pagepick.failed_scan(""), exc.raw_log
+    return (pagepick.failed_scan(raw), raw) if data is None else (pagepick.read_scan(data), "")
+
+
+def probe(url: str, playlist: bool = False, cookies_file: str = "", timeout: float = PROBE_TIMEOUT,
+          status_cb: Callable[[str], None] | None = None, cancel: threading.Event | None = None,
+          flat: bool = False) -> MediaInfo:
+    """Blocking ``yt-dlp -J``; call only from a worker thread. Raises :class:`DownloadError`.
+
+    A page of an unknown site is then scanned for all its videos (:mod:`mat.core.pagepick`): ``MediaInfo.picks``, or the
+    result of the first pass with a ``ticket`` and maybe a ``notice``. *status_cb* gets ``download.status.scanning`` when that
+    starts. Setting *cancel* ends yt-dlp and all it has started; raises ``error.cancelled``. *flat*: see
+    :func:`build_probe_args`.
+    """
+    url = clean_link(url)
+    if not is_valid_url(url):
+        raise DownloadError(errors.INVALID_URL, url, url=url)
+    ytdlp, _ffdir, deno = _engine_paths()
+    cookies = private_cookies_copy(cookies_file)
+    log.info("probe: %s", url)
+    try:
+        args = build_probe_args(
+            url, playlist, ytdlp=ytdlp, deno=deno, cookies_file=str(cookies or ""), plugin_dir=ytdlp_plugin_dir(),
+            flat=flat,
+        )
+        data, raw = _read_json(args, timeout, cancel)
+        scan_it, known = pagepick.needs_scan(url, data, raw, platforms.detect(url) is not None)
+        if scan_it:
+            if status_cb is not None:
+                status_cb(STATUS_SCANNING)
+            scan, scan_raw = _scan(url, known, str(cookies or ""), cancel)
+    finally:
+        _drop_file(cookies)
+    if not scan_it:
+        if data is None:
+            key, params = errors.classify_ytdlp_failure(raw, url)
+            raise DownloadError(key, raw, **params)
+        return replace(parse_media_info(data, url), ticket=pagepick.PLAIN)
+    result = pagepick.after_the_scan(url, data, raw, scan)
+    log.info("scan: %d videos, complete=%s, blocked=%d, code=%s -> %s", len(scan.found), scan.complete, scan.blocked,
+             scan.code or "-", result.error or result.ticket.split(":")[1:2] or len(result.picks))
+    if result.error:
+        if result.error == errors.GENERIC and errors.classify_ytdlp_error(scan_raw) == errors.OUT_OF_MEMORY:
+            raise DownloadError(errors.OUT_OF_MEMORY, scan_raw)
+        raise DownloadError(result.error, "\n".join(t for t in (raw, scan_raw) if t))
+    info = parse_media_info(data or {}, url)
+    if result.picks:
+        return replace(info, title=info.title or result.picks[0].title, thumbnail_url=None, picks=result.picks, ticket="",
+                       entries=info.entries if result.items is None else result.items)
+    if result.ticket == pagepick.PLAIN:
+        return replace(info, ticket=pagepick.PLAIN)
+    # the picture would be fetched outside the guard
+    return replace(info, thumbnail_url=None, ticket=result.ticket, notice=result.notice, scan_cut=result.cut,
+                   entries=info.entries if result.items is None else result.items)
 
 
 class ProbeWorker(QObject):
@@ -981,9 +1216,12 @@ class JobBase(QObject):
         with self._lock:
             if self._cancel.is_set():
                 raise MatError(errors.CANCELLED)
-            self._emit_log("$ " + subprocess.list2cmdline(args))
+            self._emit_log("$ " + self._for_log(subprocess.list2cmdline(args)))
             self._proc = ProcessTree(args, **kw)
             return self._proc
+
+    def _for_log(self, line: str) -> str:
+        return line
 
     def _end_process(self) -> None:
         with self._lock:
@@ -1264,11 +1502,15 @@ _RE_MERGE = re.compile(r'^\[Merger\] Merging formats into "(.+)"$')
 _RE_THUMB = re.compile(r"^\[info\] Writing video thumbnail \S+ to: (.+)$")
 _RE_SUBS = re.compile(r"^\[info\] Writing video subtitles to: (.+)$")
 _RE_SUBS_PRESENT = re.compile(r"^\[info\] Video subtitle (\S+) is already present$")
+_NAMES_FILE = (_RE_DEST, _RE_MERGE, _RE_THUMB, _RE_SUBS)  # not _RE_ALREADY: pre-existing file
 _RE_ALREADY = re.compile(r"^\[download\] (.+) has already been downloaded")
 _RE_FORMATS = re.compile(r"^\[info\] \S+: Downloading (\d+) format\(s\): (\S+)")
 STATUS_PARTIAL = "download.status.partial"
+STATUS_DONE_NOT_SCANNED = "download.status.done_not_scanned"
+STATUS_PARTIAL_NOT_SCANNED = "download.status.partial_not_scanned"
 STATUS_CONVERTING_H264 = "download.status.converting_h264"
 _RE_ITEM = re.compile(r"^\[download\] Downloading item (\d+) of (\d+)")
+_RE_LIST = re.compile(r"^\[download\] Downloading (?:playlist|multi_video): ")
 _SUB_EXTS = (".vtt", ".srt", ".ass", ".ssa", ".ttml", ".json3", ".srv1", ".srv2", ".srv3", ".lrc")
 _FORMAT_ID_RE = re.compile(r"\.f(\d+|hls-[\w.-]+|dash-[\w.-]+|http-[\w.-]+)(-[\w]+)?$")
 _THUMB_EXTS = (".webp", ".jpg", ".jpeg", ".png")
@@ -1310,6 +1552,32 @@ def file_base(path: str) -> str:
         return name
     stem = _FORMAT_ID_RE.sub("", stem)
     return stem
+
+
+class _OwnLines:
+    """Tells the lines yt-dlp prints about a file of its own from those that only look like it.
+
+    yt-dlp prints the title of a list as it is, line breaks included, so a page can make it print any line. That is always
+    before the first video, between two videos or after the last one. While it works on a video, from the ``video`` to the
+    ``after_video`` line, it names nothing but files, with every odd character replaced. Those lines, and the one with
+    the finished file, carry the *mark* of this run, which no page knows. An error ends the video too: after some of them
+    there is no ``after_video``."""
+
+    def __init__(self, mark: str) -> None:
+        self._mark = mark + "|" if mark else ""
+        self._open = False
+
+    def read(self, line: str) -> str:
+        """*line* without the mark, or ``""`` when it says something about files and yt-dlp has not said it by itself."""
+        for marker in (INFO_MARKER, FILE_MARKER, END_MARKER):
+            if line.startswith(marker):
+                if not line.startswith(marker + self._mark):
+                    return ""
+                self._open = marker != END_MARKER
+                return marker + line[len(marker + self._mark):]
+        if _RE_ITEM.match(line) or line.startswith(("ERROR:", "[download] Finished downloading ")):
+            self._open = False
+        return line if self._open or not any(rx.match(line) for rx in (*_NAMES_FILE, _RE_SUBS_PRESENT)) else ""
 
 
 class _ProgressTracker:
@@ -1372,15 +1640,171 @@ class _ProgressTracker:
         return self.best
 
 
+class _ItemCount:
+    """How many videos one run of yt-dlp has to give, going by its own lines, and how many came."""
+
+    def __init__(self) -> None:
+        self.total = 0  # 0: no list
+        self.done = 0
+        self.nested = False
+        self._open = False  # an item that has given nothing yet
+
+    def item(self, number: int, of: int) -> None:
+        if number == 1:
+            self.total += of
+        self._open = True
+
+    def list_starts(self) -> None:
+        if self._open:  # the item is itself a list, for example a tab of a channel
+            self.total -= 1
+            self.nested, self._open = True, False
+
+    def file(self) -> bool:
+        """False: this item, or the only video, has given its file already."""
+        if not self._open and (self.total or self.done):
+            return False
+        self.done += 1
+        self._open = False
+        return True
+
+
 def _path_key(path: str | Path) -> str:
-    return os.path.normcase(os.path.abspath(path))
+    text = str(path)
+    if text[:8].upper() == "\\\\?\\UNC\\":
+        text = "\\\\" + text[8:]
+    elif text[:4] == "\\\\?\\" and text[5:7] == ":\\":
+        text = text[4:]
+    return os.path.normcase(os.path.abspath(text))
+
+
+def _place(folder: str | Path) -> tuple:
+    """What *folder* is on the disk, however it is written (short name, junction, drive of ``subst``): volume and number
+    of the nearest folder that exists, and the names below it."""
+    path, below = _path_key(folder), ()
+    while True:
+        try:
+            found = os.stat(path)
+            return (found.st_dev, found.st_ino, *below) if found.st_ino else (os.path.normcase(os.path.realpath(path)), *below)
+        except OSError:
+            parent, name = os.path.split(path)
+            if not name:
+                return path, *below
+            path, below = parent, (name, *below)
+
+
+def _same_folder(a: str | Path, b: str | Path) -> bool:
+    return _path_key(a) == _path_key(b) or _place(a) == _place(b)
+
+
+class _Folder:
+    """A folder as a part of a key: equal however it is written. The disk is only asked when the rest is equal."""
+
+    def __init__(self, path: str | Path) -> None:
+        self._path = path
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Folder) and _same_folder(self._path, other._path)
+
+    def __hash__(self) -> int:
+        return 0
+
+
+def read_info(text: str) -> tuple[str, str, float | None]:
+    """Pure. Id, title and length as :data:`PRINT_INFO` prints them, id and title each on one line; ``""`` / ``None`` for
+    what is not known."""
+    values: list[str] = []
+    length = _float_or_none(text.rpartition("|")[2])
+    for _ in range(2):
+        try:
+            value, end = json.JSONDecoder().raw_decode(text)
+        except (ValueError, RecursionError):
+            value, end = "", len(text.partition("|")[0])
+        value = value if isinstance(value, str) and value != "NA" else ""
+        # half of a surrogate pair can be neither shown nor logged
+        values.append(" ".join(value.encode("utf-16", "surrogatepass").decode("utf-16", "replace").split()))
+        text = text[end + 1:]
+    return values[0], values[1], length
+
+
+def _long_name(path: str | Path) -> str:
+    """The name of the file, also when *path* has the short one that Windows made for it (``FILMOF~1.MP4``)."""
+    name = os.path.basename(_path_key(path))
+    return os.path.basename(_path_key(os.path.realpath(path))) if "~" in name else name
+
+
+class _Claims:
+    """Which download is writing, or has written, which file. One for all jobs of the app.
+
+    A line of yt-dlp may come from a title (see :meth:`DownloadJob._is_ours`) and name a file of another job. A file that
+    two jobs call theirs is never deleted or replaced."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._files: dict[str, dict[int, bool]] = {}  # _path_key -> number of the job -> is the job over?
+
+    def add(self, key: str, job: int, there: bool) -> None:
+        """*there*: the file exists. If not, what earlier jobs made under this name is gone."""
+        with self._lock:
+            jobs = self._files.setdefault(key, {})
+            if not there:
+                for other in [j for j, over in jobs.items() if over]:
+                    del jobs[other]
+            jobs[job] = False
+
+    def finish(self, job: int, results: set[str]) -> None:
+        """The job is over: only its results stay its own."""
+        with self._lock:
+            for key in [k for k, jobs in self._files.items() if job in jobs and k not in results]:
+                del self._files[key][job]
+                if not self._files[key]:
+                    del self._files[key]
+            for key in results:
+                self._files.setdefault(key, {})[job] = True
+
+    def another(self, path: Path, job: int) -> bool:
+        """Another job has named *path*, or the file that *path* is a part of, in whatever way each of them wrote it."""
+        with self._lock:
+            others = [key for key, jobs in self._files.items() if jobs.keys() - {job}]
+        folder, name = os.path.split(_path_key(path))
+        names, folders = {name, _long_name(path)}, {folder: True}
+        for key in others:
+            there, other = os.path.split(key)
+            if any(junk_kind(n, o) for n in names for o in {other, _long_name(key)}):
+                if there not in folders:
+                    folders[there] = _same_folder(there, folder)
+                if folders[there]:
+                    return True
+        return False
+
+
+_claims = _Claims()
+_job_numbers = itertools.count(1)
+
+
+def _is_below(path: str | Path, folder: str | Path) -> bool:
+    """Pure. *path* lies in *folder*, going by the names alone.
+
+    The disk is never asked: a hostile path may name another computer (``\\\\server\\share``), and Windows would log in
+    there just to look. Links need no care either, since yt-dlp prints the folder the way it was given to it."""
+    return _path_key(path).startswith(_path_key(folder).rstrip("\\/") + os.sep)
+
+
+def _subtitle_tail(path: str) -> str:
+    return ".".join(path.rsplit(".", 2)[1:])  # "<stem>.<lang>.<ext>" -> "<lang>.<ext>"
 
 
 class DownloadJob(JobBase):
-    """One yt-dlp run. Signals: see :class:`JobBase`; ``finished`` carries the final file path.
+    """One link. Signals: see :class:`JobBase`; ``finished`` carries the final file path.
+
+    Fewer files than there should be are never plain "done": the last status is then :data:`STATUS_PARTIAL` or
+    :data:`STATUS_PARTIAL_NOT_SCANNED`, with ``error_params = {"done", "total", "count"}`` (*count*: how many are missing).
 
     With ``options.prefer_h264`` every downloaded file is then checked and, if needed, converted
     (:func:`mat.core.h264.make_shareable`, status ``download.status.converting_h264``).
+
+    A link of an unknown site that nobody has analyzed (no ``pick``, no ``ticket``) is analyzed first, like in :func:`probe`,
+    and the best video is taken, or with ``playlist`` every video that does not look like an ad, one yt-dlp run each.
+    ``error.pick_required`` when the choice is not clear.
     """
 
     PROGRESS_INTERVAL = 0.1  # seconds between progress emits
@@ -1391,14 +1815,20 @@ class DownloadJob(JobBase):
         self.options: DownloadOptions = options
         self.title: str = options.url
         self.video_id: str = ""
+        self._length: float | None = None  # of the item in progress, seconds
         self.output_paths: list[str] = []
         self._seen_paths: list[str] = []  # files of the item in progress (reset after each MATFILE)
         self._started_at = 0.0
-        self.skipped_count = 0  # playlist items that failed (yt-dlp --ignore-errors went on)
-        self.items_total = 0  # playlist size seen in "Downloading item N of M" (0 = unknown)
+        self.skipped_count = 0  # videos that should have come and did not
+        self._total = self._done = 0  # videos of all runs that are over
+        self._count = _ItemCount()  # of the run in progress
+        self._run_no, self._runs = 0, 1
+        self._owners: dict[str, tuple[str, str, float | None]] = {}  # _path_key(file) -> id, title and length of its video
+        self._outside = False  # a file was left alone because of _is_ours
         self._item_no: int | None = None
         self._failed_items: set[object] = set()
         self._written: set[str] = set()  # files yt-dlp said it was writing in this job (_path_key)
+        self._number = next(_job_numbers)  # in _claims
         # prefer_h264 + embed_thumbnail: pictures written by this job, embedded by us, then deleted
         self._thumbs: list[Path] = []
         self._item_thumb: Path | None = None  # of the item in progress
@@ -1410,17 +1840,26 @@ class DownloadJob(JobBase):
         #: ``error_key`` says (disk full...). The files are in ``output_paths``.
         self.conversion_failed = False
         self._download_share = self.H264_DOWNLOAD_SHARE if options.wants_h264 else 1.0
+        self._playlist = options.playlist and not options.pick
+        self._not_scanned = False  # downloaded without anybody having seen the warning of the analysis
+        self._run_code = ""  # of the process that runs, for the page plugin
+        self._mark = ""  # the same for _OwnLines
+        self._blocked = False  # the guard of the page plugin stopped something
+        self._item_blocked = False  # the same for the item in progress
+        self._item_file = ""  # what the item in progress has given
+        self._names_have_id = options.names_have_id
 
     def _execute(self) -> None:
         try:
             self._download()
         finally:
             for thumb in self._thumbs:
-                _remove_with_retry(thumb)
+                self._remove_own(thumb)
+            _claims.finish(self._number, {_path_key(p) for p in self.output_paths})
 
     def _download(self) -> None:
-        opts = self.options
-        url = opts.url.strip()
+        url = clean_link(self.options.url)
+        opts = replace(self.options, url=url)
         if not is_valid_url(url):
             raise DownloadError(errors.INVALID_URL, url, url=url)
         ytdlp, ffdir, deno = _engine_paths()
@@ -1432,23 +1871,47 @@ class DownloadJob(JobBase):
         except OSError as exc:
             raise DownloadError(errors.OUTPUT_DIR, str(exc), path=str(out_dir)) from exc
 
+        if not (opts.pick or opts.ticket) and pagepick.may_be_page(url, platforms.detect(url) is not None):
+            runs = self._analyze(opts)
+            if self._cancel.is_set():
+                self._finish_cancelled()
+                return
+        else:
+            runs = [opts]
+        self._runs, self._names_have_id = len(runs), all(o.names_have_id for o in runs)
+
+        rc = 0
         cookies = private_cookies_copy(opts.cookies_file)
         try:
-            run_opts = replace(opts, output_dir=out_dir.absolute(), cookies_file=str(cookies or ""))
-            args = build_ytdlp_args(run_opts, ytdlp=ytdlp, ffmpeg_dir=ffdir, deno=deno, plugin_dir=ytdlp_plugin_dir())
-            rc = self._run_ytdlp(args)
+            for self._run_no, one in enumerate(runs):
+                run_opts = replace(one, output_dir=out_dir.absolute(), cookies_file=str(cookies or ""))
+                guarded = one.ticket not in ("", pagepick.PLAIN) or bool(one.pick)
+                self._run_code, self._mark = new_run_code() if guarded else "", new_run_code()
+                try:
+                    args = build_ytdlp_args(run_opts, ytdlp=ytdlp, ffmpeg_dir=ffdir, deno=deno, plugin_dir=ytdlp_plugin_dir(),
+                                            run_code=self._run_code, mark=self._mark)
+                    source = pagepick.source(one.url, one.pick, one.pick_url, one.ticket)
+                except ValueError as exc:
+                    raise DownloadError(errors.PICK_GONE, str(exc)) from exc
+                self._playlist |= source is not None and source.count > 1  # one video that fails is not the end of all
+                self._count, self._item_no = _ItemCount(), None
+                rc = self._run_ytdlp(args) or rc
+                if self._cancel.is_set():
+                    self._finish_cancelled()
+                    return
+                self._end_of_run(source.count if source else 0)
         finally:
             _drop_file(cookies)
 
-        if self._cancel.is_set():
-            self._finish_cancelled()
-            return
         raw = self.tail_text()  # yt-dlp's own output: converting adds ffmpeg lines to the log
+        if self._blocked and not (self.output_paths and self._playlist):
+            self._finish_failed(errors.SCAN_UNSAFE, raw)
+            return
         h264_error = self._convert_to_h264() if opts.wants_h264 else None
         if self._cancel.is_set():
             self._finish_cancelled()
             return
-        if self.output_paths and (rc == 0 or opts.playlist):
+        if self.output_paths and (rc == 0 or self._playlist):
             self.output_path = Path(self.output_paths[-1])
             if h264_error is not None:
                 self.conversion_failed = True
@@ -1458,16 +1921,74 @@ class DownloadJob(JobBase):
             self._set_final_status()
             self._finish_done(self.output_paths[-1])
             return
-        if rc == 0:
-            # nothing moved (e.g. all playlist items skipped) - report the folder
+        if rc == 0 and self._outside:  # there is a file, only not where it was expected: report the folder
             self._set_final_status()
             self._finish_done(str(out_dir))
+            return
+        if rc == 0:  # an empty list
+            self._finish_failed(errors.NO_VIDEO, raw)
             return
         # "sign in required" names the platform of the link (error.login_required_platform)
         key, params = errors.classify_ytdlp_failure(raw, url)
         if key == errors.ENGINE_MISSING:
             params = {"name": "ffmpeg"}
         self._finish_failed(key, raw, **params)
+
+    def _analyze(self, opts: DownloadOptions) -> list[DownloadOptions]:
+        """What to download, with the videos or the ticket that :func:`probe` finds for the link."""
+        self._set_status("download.status.preparing")
+        info = probe(opts.url, opts.playlist, opts.cookies_file, ANALYZE_TIMEOUT, status_cb=self._set_status,
+                     cancel=self._cancel, flat=True)
+        self._set_status(STATUS_DOWNLOADING)
+        if not info.picks:
+            if error := pagepick.blind_ticket(opts.url, info.ticket, info.scan_cut, opts.playlist):
+                raise DownloadError(error, self.tail_text())
+            self._not_scanned = bool(info.notice)
+            return [replace(opts, ticket=info.ticket)]
+        for p in info.picks:
+            if why := pagepick.lock(p) or ("may be an ad" if p.suspected else ""):
+                self._emit_log(f"left out: {p.title} ({p.host}): {why}")
+        wanted = [p for p in info.picks if not p.suspected]
+        free = [p for p in wanted if not pagepick.lock(p)]
+        if not (opts.playlist and free):
+            pick, error = pagepick.choose(info.picks)
+            if pick is None:
+                raise DownloadError(error, self.tail_text())
+            free = [pick]
+        else:  # locked videos, and those of the first pass that are not in the list
+            self._total += sum(p.count for p in wanted) - sum(p.count for p in free) + max(0, info.entries - len(info.picks))
+        return [replace(opts, pick=p.key, pick_url=p.own_url) for p in free]
+
+    def _end_of_item(self) -> None:
+        """Before the next item, and at the end of a run. A blocked item leaves nothing that looks like a video."""
+        blocked, file = self._item_blocked, self._item_file
+        self._item_blocked, self._item_file = False, ""
+        if not blocked:
+            return
+        self._cleanup_after_cancel()
+        self._seen_paths = []
+        if not file:
+            return
+        self._count.done -= 1
+        if [_path_key(p) for p in self.output_paths].count(_path_key(file)) > 1:  # an earlier item has given it
+            return
+        if self._remove_own(Path(file)):
+            self.output_paths.remove(file)
+
+    def _own(self, path: Path) -> bool:
+        """This job made the file *path* and no other job says so too. Only such a file is deleted, or replaced by its
+        H.264 copy."""
+        return _path_key(path) in self._written and not _claims.another(path, self._number)
+
+    def _remove_own(self, path: Path) -> bool:
+        return self._own(path) and _remove_with_retry(path)
+
+    def _end_of_run(self, asked: int) -> None:
+        """*asked*: how many videos yt-dlp was told to take, 0 = unknown."""
+        self._end_of_item()
+        count = self._count
+        self._total += max(1, count.total, 0 if count.nested else asked)
+        self._done += count.done
 
     def _convert_to_h264(self) -> MatError | None:
         """Make every file of this job MP4 / H.264 / AAC-LC and update ``output_paths``.
@@ -1490,9 +2011,9 @@ class DownloadJob(JobBase):
 
             try:
                 done = h264.make_shareable(
-                    self, Path(path), created_by_job=key in self._written, on_progress=on_progress,
+                    self, Path(path), created_by_job=self._own(Path(path)), on_progress=on_progress,
                     cover=self._covers.get(key), subtitles=self._subs.get(key, ()),
-                    reuse_earlier=self.options.names_have_id,
+                    reuse_earlier=self._names_have_id,
                 )
                 results[key] = path if done == Path(path) else str(done)
             except MatError as exc:
@@ -1509,33 +2030,36 @@ class DownloadJob(JobBase):
         return first
 
     def _set_final_status(self) -> None:
-        """``download.status.partial`` when playlist items failed, else ``download.status.done``.
-
-        For partial, ``error_params = {"count": skipped, "total": items}`` (the job still finishes).
-        """
-        if self.options.playlist and self.skipped_count:
-            self.error_params = {"count": self.skipped_count, "total": self.items_total}
-            self._set_status(STATUS_PARTIAL)
+        """Partial when fewer videos came than there should be, whatever the reason; "not scanned" when the page could not
+        be scanned and nobody was told before. See the class for ``error_params``."""
+        self.skipped_count = max(len(self._failed_items), self._total - self._done)
+        if self.skipped_count:
+            self.error_params = {"done": self._done, "total": self._done + self.skipped_count, "count": self.skipped_count}
+            self._set_status(STATUS_PARTIAL_NOT_SCANNED if self._not_scanned else STATUS_PARTIAL)
         else:
-            self._set_status("download.status.done")
+            self._set_status(STATUS_DONE_NOT_SCANNED if self._not_scanned else "download.status.done")
 
     def _note_item_error(self, line: str) -> None:
-        if not self.options.playlist or not line.startswith("ERROR:"):
+        if not self._playlist or not line.startswith("ERROR:"):
             return
         # one failed item may print several ERROR lines: count items, not lines
-        self._failed_items.add(self._item_no if self._item_no is not None else ("line", len(self._failed_items)))
-        self.skipped_count = len(self._failed_items)
+        lone = self._item_no is None and self._runs == 1
+        self._failed_items.add(("line", len(self._failed_items)) if lone else (self._run_no, self._item_no))
 
     def _run_ytdlp(self, args: list[str]) -> int:
-        self._set_status("download.status.preparing")
-        self._started_at = time.time()
-        tracker = _ProgressTracker()
-        proc = self._start_process(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, ca_bundle=True)
+        if self._status != STATUS_DOWNLOADING:  # else: analyzed by this job
+            self._set_status("download.status.preparing")
+        self._started_at = self._started_at or time.time()  # of the first run
+        tracker, own_lines = _ProgressTracker(), _OwnLines(self._mark)
+        proc = self._start_process(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, ca_bundle=True,
+                                   memory=DOWNLOAD_MEMORY)
+        hurry = threading.Timer(END_AFTER_ERROR, proc.kill)  # the plugin has failed: yt-dlp must not hang on
+        hurry.daemon = True
         last_emit = 0.0
         try:
             assert proc.proc.stdout is not None
             for raw in iter(proc.proc.stdout.readline, b""):
-                line = _decode(raw).rstrip("\r\n")
+                line = _hide(_decode(raw).rstrip("\r\n"), self._run_code)
                 if not line:
                     continue
                 if line.startswith("MAT|"):
@@ -1551,56 +2075,124 @@ class DownloadJob(JobBase):
                     now = time.monotonic()
                     if p.status == "finished" or now - last_emit >= self.PROGRESS_INTERVAL:
                         last_emit = now
+                        overall = (self._run_no * 100.0 + overall) / self._runs
                         self.progress.emit(overall * self._download_share, format_speed(p.speed), format_eta(p.eta))
                     continue
-                self._emit_log(line)
-                self._handle_line(line, tracker)
+                own = own_lines.read(line)
+                if line.startswith(END_MARKER):
+                    continue
+                self._emit_log(own or line)
+                if own:
+                    self._handle_line(own, tracker)
+                if self._run_code and line.startswith(_PLUGIN_FAILED) and not hurry.ident:
+                    hurry.start()
             rc = proc.wait()
         finally:
+            hurry.cancel()
             self._end_process()
         return rc
+
+    def _for_log(self, line: str) -> str:
+        return _hide(_hide(line, self._run_code), self._mark)
+
+    def _is_ours(self, path: str | Path) -> bool:
+        """False for a file this job cannot have written, because it is not in the download folder.
+
+        yt-dlp prints titles as they are. A line break in one can imitate any line, for example "this file is
+        finished", and the files named there are converted, replaced or deleted."""
+        folder = Path(self.options.output_dir)
+        # a file name template may start with a folder of its own, also outside ("D:\\Music\\%(title)s", "~/Music/...")
+        own = os.path.expandvars(os.path.expanduser(os.path.dirname(self.options.filename_template.split("%(")[0])))
+        stream = ":" in _path_key(path)[2:]  # "a.mp4::$DATA" is a.mp4, and yt-dlp never writes such a name
+        if os.path.isabs(path) and not stream and any(_is_below(path, f) for f in (folder, folder / own)):
+            return True
+        log.warning("download %s: a path outside the download folder was ignored", self.job_id)
+        return False
+
+    def _was_there(self, path: Path) -> bool | None:
+        """A file that is older than this job, or of another job: whatever a line says, this job did not make it, so it is
+        never converted in place, replaced or deleted. ``None``: there is no such file yet.
+
+        Asks about this one name only (the folder may hold thousands, on another machine). In doubt, for example when a
+        resumed file is finished before its line is read, the answer is yes: the old file stays, the result gets a name of
+        its own."""
+        if _path_key(path) in self._written:
+            return False
+        try:
+            made = path.stat()
+        except OSError:
+            return None
+        return (getattr(made, "st_birthtime", made.st_ctime) < self._started_at - 0.1
+                or _claims.another(path, self._number))
 
     def _handle_line(self, line: str, tracker: _ProgressTracker) -> None:
         if line.startswith(FILE_MARKER):
             path = line[len(FILE_MARKER):].strip()
             if path and path != "NA":
+                if not self._is_ours(path):
+                    self._outside = True
+                    self._count.file()
+                    return
+                video = (self.video_id, self.title, self._length)
+                owner = self._owners.setdefault(_path_key(path), video)
+                if owner[1:] != video[1:] or owner[0] != video[0] and not self._length:
+                    # yt-dlp has kept the first one and says "already downloaded". The id alone does not tell: every episode
+                    # of a feed may be called audio.mp3
+                    self._emit_log(f"not saved: another video has the name {Path(path).name}")
+                elif self._count.file():
+                    self._item_file = path
                 self.output_paths.append(path)
                 if self._item_thumb is not None:
                     self._covers[_path_key(path)] = self._item_thumb
                 if self._item_subs:
                     stem = os.path.splitext(path)[0]
-                    self._subs[_path_key(path)] = [Path(f"{stem}.{s}") for s in dict.fromkeys(self._item_subs)]
+                    subs = [Path(f"{stem}.{s}") for s in dict.fromkeys(self._item_subs)]
+                    self._subs[_path_key(path)] = [s for s in subs if self._is_ours(s)]
             self._item_thumb = None
             self._item_subs = []
             self._seen_paths = []  # this item is complete: its files are never cleaned up
             return
         if line.startswith(INFO_MARKER):
-            parts = line[len(INFO_MARKER):].split("|", 1)
-            self.video_id = parts[0]
-            if len(parts) > 1 and parts[1] and parts[1] != "NA":
-                self.title = parts[1]
+            self.video_id, title, self._length = read_info(line[len(INFO_MARKER):])
+            self.title = title or self.title
             return
+        if self._run_code and "MATPICK blocked" in line:  # maybe the only trace when it was a part of a video
+            self._blocked = self._item_blocked = True
+        if _RE_LIST.match(line):
+            self._count.list_starts()
         tracker.on_line(line)
         m = _RE_ITEM.match(line)
         if m:
-            self._item_no, self.items_total = int(m.group(1)), int(m.group(2))
+            self._end_of_item()
+            self._item_no = int(m.group(1))
+            self._count.item(self._item_no, int(m.group(2)))
             self._item_thumb = None
             self._item_subs = []
         self._note_item_error(line)
         present = _RE_SUBS_PRESENT.match(line)
         if present:
             self._item_subs.append(present.group(1))
-        for rx in (_RE_DEST, _RE_MERGE, _RE_THUMB, _RE_SUBS):  # not _RE_ALREADY: pre-existing file
+        for rx in _NAMES_FILE:
             m = rx.match(line)
             if m:
                 announced = m.group(1).strip().strip('"')
+                target = Path(self.options.output_dir).absolute() / announced
+                if not self._is_ours(target):
+                    break
+                there = self._was_there(target)
+                if there:
+                    log.warning("download %s: %s was there before, it stays as it is", self.job_id, target.name)
+                    if rx is _RE_SUBS:  # still useful: subtitles are only read
+                        self._item_subs.append(_subtitle_tail(announced))
+                    break
                 self._seen_paths.append(announced)
-                self._written.add(_path_key(Path(self.options.output_dir) / announced))
+                self._written.add(_path_key(target))
+                _claims.add(_path_key(target), self._number, there is not None)
                 if rx is _RE_THUMB and self.options.wants_h264:
                     self._item_thumb = Path(self.options.output_dir) / announced
                     self._thumbs.append(self._item_thumb)
                 elif rx is _RE_SUBS:
-                    self._item_subs.append(".".join(announced.rsplit(".", 2)[1:]))  # "<stem>.<lang>.<ext>"
+                    self._item_subs.append(_subtitle_tail(announced))
                 break
         status = status_for_line(line)
         if status and status != "download.status.downloading":
@@ -1612,9 +2204,9 @@ class DownloadJob(JobBase):
         Targets are the exact paths yt-dlp announced in *this* job's log since the last finished
         item (Destination / Merger / thumbnail / subtitles) plus their temp variants
         (``.part``, ``.part-FragN[.part]``, ``.ytdl``, ``<stem>.temp.<ext>``). Files reported via
-        ``MATFILE|`` (finished items) and files that existed before the job started are never touched.
+        ``MATFILE|`` (finished items), files that existed before the job started and files of other jobs are never touched.
         """
-        protected = {os.path.normcase(os.path.abspath(p)) for p in self.output_paths}
+        protected = {_path_key(p) for p in self.output_paths}
         cutoff = self._started_at - 2.0
         removed: list[str] = []
         for raw in dict.fromkeys(self._seen_paths):
@@ -1630,18 +2222,17 @@ class DownloadJob(JobBase):
                 kind = junk_kind(f.name, target.name)
                 if kind is None:
                     continue
-                if os.path.normcase(os.path.abspath(f)) in protected:
+                if _path_key(f) in protected or _claims.another(f, self._number):
                     continue
-                if kind == "exact":
-                    try:
-                        if f.stat().st_mtime < cutoff:
-                            continue  # existed before this job
-                    except OSError:
-                        continue
+                try:
+                    if f.stat().st_mtime < cutoff:
+                        continue  # existed before this job, which has not written to it
+                except OSError:
+                    continue
                 if _remove_with_retry(f):
                     removed.append(f.name)
         if removed:
-            log.info("download %s cancelled, removed: %s", self.job_id, removed)
+            log.info("download %s stopped, removed: %s", self.job_id, removed)
             self._emit_log("cleanup: removed " + ", ".join(removed))
 
 
@@ -1670,13 +2261,14 @@ def junk_kind(name: str, target: str) -> str | None:
 class DownloadQueue(JobQueueBase):
     """Download queue (``max_parallel`` from ``settings.max_parallel_downloads``).
 
-    Downloads of the same link into the same folder (a double click) run one after the other: two
-    yt-dlp processes would write the same ``.part`` file and both could fail.
+    Downloads of the same link into the same folder (a double click, several videos of one page) run one after the
+    other: two yt-dlp processes would write the same ``.part`` file, and both could fail or mix their data.
     """
 
-    def _exclusive_key(self, options: DownloadOptions) -> tuple[str, str]:
-        # only what cannot be a different video: no guessing about query parameters or short links
-        return options.url.strip().partition("#")[0], _path_key(options.output_dir)
+    def _exclusive_key(self, options: DownloadOptions) -> tuple[str, _Folder]:
+        # Only what cannot be a different page: no guessing about query parameters or short links. Without the chosen
+        # video: a job that has none yet may choose the same one.
+        return clean_link(options.url).partition("#")[0], _Folder(options.output_dir)
 
     def _create_job(self, job_id: str, options: DownloadOptions, **kw: Any) -> DownloadJob:
         return DownloadJob(job_id, options)
@@ -1705,6 +2297,7 @@ __all__ = [
     "ProcessTree",
     "Progress",
     "build_probe_args",
+    "build_scan_args",
     "build_ytdlp_args",
     "classify_error",
     "file_base",

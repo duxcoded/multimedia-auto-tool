@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from mat.core.i18n import tr
-from mat.ui.widgets.common import Badge, Card
+from mat.ui.widgets.common import Badge, Card, PlainLabel
 from mat.ui.widgets.job_row import FINAL_STATES, JobRow
 
 
@@ -27,7 +27,7 @@ class JobListPanel(Card):
         self.btn_clear.clicked.connect(self._on_clear)
         self.header.addWidget(self.btn_clear)
 
-        self.empty = QLabel(self)
+        self.empty = PlainLabel(parent=self)
         self.empty.setObjectName("emptyState")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setWordWrap(True)

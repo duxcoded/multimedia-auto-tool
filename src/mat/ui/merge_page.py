@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -51,6 +50,7 @@ from mat.ui.widgets.common import (
     FieldLabel,
     PageHeader,
     PathPicker,
+    PlainLabel,
     SegmentedControl,
     Spinner,
     combo_value,
@@ -111,7 +111,7 @@ class LongCheckBox(QCheckBox):
         self.setToolTip(text)
 
 
-def _volume_row(parent: QWidget) -> tuple[QSlider, QLabel, QHBoxLayout]:
+def _volume_row(parent: QWidget) -> tuple[QSlider, PlainLabel, QHBoxLayout]:
     box = QHBoxLayout()
     box.setSpacing(10)
     slider = QSlider(Qt.Orientation.Horizontal, parent)
@@ -121,7 +121,7 @@ def _volume_row(parent: QWidget) -> tuple[QSlider, QLabel, QHBoxLayout]:
     slider.setTickInterval(50)
     slider.setMinimumWidth(110)
     box.addWidget(slider, 1)
-    value = QLabel(parent)
+    value = PlainLabel(parent=parent)
     value.setObjectName("sliderValue")
     value.setMinimumWidth(46)
     value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -211,7 +211,7 @@ class MergePage(QWidget):
         self.mode_switch.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.mode_switch.changed.connect(self._on_mode_changed)
         lay.addWidget(self.mode_switch, 0, Qt.AlignmentFlag.AlignLeft)
-        self.mode_hint = QLabel(content)
+        self.mode_hint = PlainLabel(parent=content)
         self.mode_hint.setObjectName("hintLabel")
         self.mode_hint.setWordWrap(True)
         lay.addWidget(self.mode_hint)
@@ -272,7 +272,7 @@ class MergePage(QWidget):
             lst.files_dropped.connect(self._on_list_files_dropped)
             self.lists[mode] = lst
             lv.addWidget(lst)
-        self.list_hint = QLabel(self.list_box)
+        self.list_hint = PlainLabel(parent=self.list_box)
         self.list_hint.setObjectName("hintLabel")
         self.list_hint.setWordWrap(True)
         lv.addWidget(self.list_hint)
@@ -343,7 +343,7 @@ class MergePage(QWidget):
         self.chk_loop = LongCheckBox(g)
         self.chk_loop.toggled.connect(self._on_music_option)
         g.add(None, self.chk_loop, full=True)
-        self.music_hint = QLabel(g)
+        self.music_hint = PlainLabel(parent=g)
         self.music_hint.setObjectName("hintLabel")
         self.music_hint.setWordWrap(True)
         g.add(None, self.music_hint, full=True)
@@ -392,8 +392,8 @@ class MergePage(QWidget):
         self.quality.valueChanged.connect(self._on_quality)
         qbox.addWidget(self.quality)
         qlabels = QHBoxLayout()
-        self.lbl_q_small = QLabel(g)
-        self.lbl_q_high = QLabel(g)
+        self.lbl_q_small = PlainLabel(parent=g)
+        self.lbl_q_high = PlainLabel(parent=g)
         for lbl, align in ((self.lbl_q_small, Qt.AlignmentFlag.AlignLeft), (self.lbl_q_high, Qt.AlignmentFlag.AlignRight)):
             lbl.setObjectName("scaleLabel")
             lbl.setAlignment(align | Qt.AlignmentFlag.AlignTop)
@@ -414,7 +414,7 @@ class MergePage(QWidget):
         hw.addWidget(self.hw_spinner)
         hw.addStretch(1)
         hw_box.addLayout(hw)
-        self.hw_status = QLabel(g)
+        self.hw_status = PlainLabel(parent=g)
         self.hw_status.setObjectName("hintLabel")
         self.hw_status.setWordWrap(True)
         hw_box.addWidget(self.hw_status)
@@ -473,14 +473,14 @@ class MergePage(QWidget):
                                            ("shorter", "merge.length.shorter", None)])
         self.combo_mux_length.currentIndexChanged.connect(self._on_mux_option)
         g.add(self.lbl_mux_length, self.combo_mux_length)
-        self.offset_hint = QLabel(g)
+        self.offset_hint = PlainLabel(parent=g)
         self.offset_hint.setObjectName("hintLabel")
         self.offset_hint.setWordWrap(True)
         g.add(None, self.offset_hint, full=True)
         self.chk_share = LongCheckBox(g)
         self.chk_share.toggled.connect(self._on_mux_option)
         g.add(None, self.chk_share, full=True)
-        self.share_hint = QLabel(g)
+        self.share_hint = PlainLabel(parent=g)
         self.share_hint.setObjectName("hintLabel")
         self.share_hint.setWordWrap(True)
         g.add(None, self.share_hint, full=True)
@@ -504,12 +504,12 @@ class MergePage(QWidget):
         self.name_edit.setObjectName("nameEdit")
         self.name_edit.textEdited.connect(self._on_name_edited)
         name_box.addWidget(self.name_edit, 1)
-        self.ext_label = QLabel(g)
+        self.ext_label = PlainLabel(parent=g)
         self.ext_label.setObjectName("extLabel")
         self.ext_label.setMinimumWidth(40)
         name_box.addWidget(self.ext_label)
         g.add(self.lbl_name, name_box, full=True)
-        self.name_hint = QLabel(g)
+        self.name_hint = PlainLabel(parent=g)
         self.name_hint.setObjectName("hintLabel")
         self.name_hint.setWordWrap(True)
         self.name_hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -519,11 +519,11 @@ class MergePage(QWidget):
 
         summary = QVBoxLayout()
         summary.setSpacing(4)
-        self.duration_label = QLabel(card)
+        self.duration_label = PlainLabel(parent=card)
         self.duration_label.setObjectName("statusText")
         self.duration_label.setWordWrap(True)
         summary.addWidget(self.duration_label)
-        self.path_label = QLabel(card)
+        self.path_label = PlainLabel(parent=card)
         self.path_label.setObjectName("pathLabel")
         self.path_label.setWordWrap(True)
         summary.addWidget(self.path_label)
@@ -531,7 +531,7 @@ class MergePage(QWidget):
         self.warn_banner = Banner(card)
         card.body.addWidget(self.warn_banner)
 
-        self.error_label = QLabel(card)
+        self.error_label = PlainLabel(parent=card)
         self.error_label.setObjectName("mergeError")
         self.error_label.setWordWrap(True)
         card.body.addWidget(self.error_label)

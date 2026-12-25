@@ -1,0 +1,6 @@
+<!doctype html>
+<html><head><title>Player from a script</title></head>
+<body><div id="player"></div>
+<script>var setup = {"sources": [{"file": "\/film.m3u8", "label": "180p"}]};
+setTimeout(function () { document.getElementById("player").innerHTML = "<video src=" + setup.sources[0].file + ">"; }, 500);</script>
+</body></html>

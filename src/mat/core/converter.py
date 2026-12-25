@@ -51,6 +51,8 @@ LOSSY_AUDIO_CODECS: frozenset[str] = frozenset(
 LOUDNORM = "loudnorm=I=-16:TP=-1.5:LRA=11"
 PROBE_TIMEOUT = 30.0
 TAIL_TIMEOUT = 10.0
+COUNT_TIMEOUT = 120.0  # reads the whole file: one hour of sound takes about a second, a slow network drive longer
+_GUESSED = b"Estimating duration from bitrate"  # ffprobe warning
 
 
 class ConvertError(MatError):
@@ -174,6 +176,7 @@ class FileInfo:
     bitrate: int | None
     streams: list[StreamInfo]
     start_time: float = 0.0  # seconds; Matroska's duration counts from 0, not from here
+    counted: bool = False  # sound file that does not store its length: the duration is that of its packets
 
     @property
     def video(self) -> StreamInfo | None:
@@ -380,7 +383,8 @@ def probe_args(path: Path) -> list[str]:
     ffprobe = engines.find("ffprobe")
     if ffprobe is None:
         raise ConvertError(errors.ENGINE_MISSING, "ffprobe not found", name="ffprobe")
-    return [str(ffprobe), "-v", "error", "-show_format", "-show_streams", "-show_data_hash", "sha256",
+    # "warning": ffprobe says so when it only guesses the length (count_length)
+    return [str(ffprobe), "-v", "warning", "-show_format", "-show_streams", "-show_data_hash", "sha256",
             # the first packets only: enough to see frames hidden in front of the start (StreamInfo.hidden)
             "-show_packets", "-read_intervals", "%+#32", "-show_entries", "packet=stream_index,pts_time,flags",
             "-of", "json", str(path)]
@@ -389,8 +393,14 @@ def probe_args(path: Path) -> list[str]:
 def probe_file(path: Path, timeout: float = PROBE_TIMEOUT, tail: bool = False) -> FileInfo:
     """Blocking ffprobe; call from a worker thread. Raises :class:`ConvertError`.
 
-    *tail*: also look at the end of an MP4 / MOV (:func:`probe_tail_args`); only joining needs it."""
+    *tail*: for joining, which needs exact lengths. Also look at the end of an MP4 / MOV (:func:`probe_tail_args`),
+    and count a length that ffprobe can only guess (:func:`count_length`), which reads the whole file. Converting needs
+    the length for the progress bar only: a guess will do."""
     path = Path(path)
+
+    def run(args: list[str], timeout: float) -> bytes:
+        return run_engine(args, timeout).stdout
+
     args = probe_args(path)
     try:
         res = run_engine(args, timeout)
@@ -399,12 +409,50 @@ def probe_file(path: Path, timeout: float = PROBE_TIMEOUT, tail: bool = False) -
     except OSError as exc:
         raise ConvertError(errors.ENGINE_MISSING, str(exc), name="ffprobe") from exc
     info = parse_probe_output(res.returncode, res.stdout, res.stderr, path)
+    if tail and _GUESSED in res.stderr:
+        info = count_length(info, run)
     if tail and (args := probe_tail_args(info)):
         try:
-            info = parse_probe_tail(info, run_engine(args, min(timeout, TAIL_TIMEOUT)).stdout)
+            info = parse_probe_tail(info, run(args, min(timeout, TAIL_TIMEOUT)))
         except (subprocess.TimeoutExpired, OSError) as exc:  # only a detail: the file itself is readable
             log.warning("end of %s not checked: %r", path.name, exc)
     return info
+
+
+def count_length(info: FileInfo, run: Callable[[list[str], float], bytes]) -> FileInfo:
+    """*info* with the real length of a sound file that does not store it (bare ``.aac``, ``.ac3``, ``.mp3`` without
+    a Xing header). ffprobe takes the size divided by the bit rate of the first frames, which can be off by a
+    third in both directions: a join then has silence between the songs, or a song loses its end.
+
+    *run*: ``(args, timeout) -> stdout``. :class:`ConvertError` without a result, after :data:`COUNT_TIMEOUT` at most."""
+    ffprobe = engines.find("ffprobe")
+    if ffprobe is None or info.audio is None or info.has_video:
+        return info
+    problem: Exception | None = None
+    deadline = time.monotonic() + COUNT_TIMEOUT
+    try:
+        # only the last packet; ffprobe still reads the whole file to find it. E-AC-3 has no times there: list them all
+        for part in (["-read_intervals", "1000000%+#1000000"], []):
+            out = run([str(ffprobe), "-v", "error", "-select_streams", str(info.audio.index), *part, "-show_entries",
+                       "packet=pts_time,duration_time", "-of", "csv=p=0", str(info.path)], max(0.1, deadline - time.monotonic()))
+            end = parse_packet_end(out)
+            if end is not None and end > info.start_time:
+                length = end - info.start_time
+                streams = [replace(s, duration=length) if s is info.audio else s for s in info.streams]
+                return replace(info, duration=length, streams=streams, counted=True)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        problem = exc
+    key = errors.TIMEOUT if isinstance(problem, subprocess.TimeoutExpired) else errors.PROBE_FAILED
+    raise ConvertError(key, f"length of {info.path.name} not found: {problem!r}", name=info.path.name) from problem
+
+
+def parse_packet_end(stdout: bytes) -> float | None:
+    """Pure. Where the last packet of ``pts_time,duration_time`` lines ends, in seconds."""
+    for line in reversed(stdout.splitlines()):
+        with contextlib.suppress(ValueError):  # "N/A,N/A", an empty line
+            at, length = line.decode("ascii", "replace").strip().strip(",").split(",")[:2]
+            return float(at) + float(length)
+    return None
 
 
 def probe_tail_args(info: FileInfo) -> list[str]:
@@ -829,10 +877,10 @@ def _release_output(path: Path | None) -> None:
             _reserved.discard(str(path).lower())
 
 
-def probe_in_job(job: JobBase, path: Path, tail: bool = False) -> FileInfo | None:
+def probe_in_job(job: JobBase, path: Path, tail: bool = False, count: bool = False) -> FileInfo | None:
     """ffprobe as *job*'s child process, so ``job.cancel()`` kills it. ``None`` = cancelled.
 
-    *tail*: also look at the end of the file, like :func:`probe_file` does."""
+    *tail*: as for :func:`probe_file`; *count*: only its second part, the length."""
     def run(args: list[str], timeout: float) -> tuple[int, bytes, bytes]:
         proc = job._start_process(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
@@ -848,6 +896,13 @@ def probe_in_job(job: JobBase, path: Path, tail: bool = False) -> FileInfo | Non
     if job.is_cancelled:
         return None
     info = parse_probe_output(*result, path)
+    if (tail or count) and _GUESSED in result[2]:
+        try:
+            info = count_length(info, lambda args, timeout: run(args, timeout)[1])
+        except ConvertError:
+            if job.is_cancelled:  # no result because ffprobe was stopped
+                return None
+            raise
     if tail and (args := probe_tail_args(info)):
         try:
             info = parse_probe_tail(info, run(args, TAIL_TIMEOUT)[1])

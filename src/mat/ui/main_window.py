@@ -24,7 +24,6 @@ from PySide6.QtGui import QCloseEvent, QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
-    QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -47,6 +46,7 @@ from mat.ui.download_page import DownloadPage
 from mat.ui.logo import LogoLabel
 from mat.ui.merge_page import MergePage
 from mat.ui.settings_page import SettingsPage
+from mat.ui.widgets.common import PlainLabel
 from mat.ui.workers import Task
 
 log = logging.getLogger("mat.ui.main")
@@ -148,7 +148,7 @@ class MainWindow(QMainWindow):
         brand_layout.setSpacing(10)
         self.app_logo = LogoLabel(32, brand)
         brand_layout.addWidget(self.app_logo, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.app_title = QLabel(brand)
+        self.app_title = PlainLabel(parent=brand)
         self.app_title.setObjectName("appTitle")
         self.app_title.setWordWrap(True)
         brand_layout.addWidget(self.app_title, 1)
@@ -164,7 +164,7 @@ class MainWindow(QMainWindow):
         self.nav.setCursor(Qt.CursorShape.PointingHandCursor)
         side_layout.addWidget(self.nav, 1)
 
-        self.version_label = QLabel(sidebar)
+        self.version_label = PlainLabel(parent=sidebar)
         self.version_label.setObjectName("versionLabel")
         side_layout.addWidget(self.version_label)
 
@@ -347,6 +347,7 @@ class MainWindow(QMainWindow):
     def _shutdown_backend(self) -> None:
         if not self._shut_down:
             self._shut_down = True
+            self.download_page.shutdown()
             backend().shutdown(5000)
 
     def closeEvent(self, event: QCloseEvent) -> None:

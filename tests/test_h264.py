@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -53,8 +54,8 @@ def test_option_off_command_is_exactly_the_one_of_1_0_2() -> None:
         "|%(progress.fragment_index)s|%(progress.fragment_count)s",
         "--ffmpeg-location", "eng", "--js-runtimes", "deno:deno.exe", "--plugin-dirs", "plug",
         "-P", "out", "-o", "%(title).80s [%(id)s].%(ext)s", "--no-overwrites", "--windows-filenames",
-        "--encoding", "utf-8", "--print", "before_dl:MATINFO|%(id)s|%(title)s",
-        "--print", "after_move:MATFILE|%(filepath)s", "--no-quiet", "--no-simulate", "--no-playlist",
+        "--encoding", "utf-8", "--print", "video:MATINFO|%(id)j|%(title)j|%(duration)j",
+        "--print", "after_move:MATFILE|%(filepath)s", "--print", "after_video:MATEND|", "--no-quiet", "--no-simulate", "--no-playlist",
     ]
     assert args_for() == [*expected, "-f", "bv*+ba/b", "--merge-output-format", "mp4", "--", URL]
     assert args_for(quality="1080", container="mkv", subtitles=True, embed_thumbnail=True) == [
@@ -310,6 +311,7 @@ class Rig:
 
         monkeypatch.setattr(dl.DownloadJob, "_run_ytdlp", fake_run)
         kw.setdefault("prefer_h264", True)
+        kw.setdefault("ticket", "plain")
         return Outcome(dl.DownloadJob("j", dl.DownloadOptions(url=URL, output_dir=self.folder, **kw)))
 
     def names(self) -> list[str]:
@@ -378,6 +380,22 @@ def test_job_merged_and_relative_names_count_as_written(rig: Rig, monkeypatch: p
              f'[Merger] Merging formats into "{f.name}"', f"MATFILE|{f}"]
     o = rig.job(monkeypatch, lines)
     assert o.done == [str(f)] and f.read_bytes() == b"good"
+
+
+def test_a_title_cannot_name_files_outside_the_folder(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """yt-dlp prints titles as they are: with line breaks in it, one can look like lines about finished files."""
+    other = rig.folder.parent / "mine"
+    other.mkdir()
+    lines = written(rig.folder / "A (H.264).webm")
+    for name in ("holiday.mp4", "holiday.webm"):  # would be replaced / converted, then removed
+        lines += written(other / name)
+    (other / "photo.jpg").write_bytes(b"photo")  # would be removed at the end, as a cover picture
+    lines.append(f"[info] Writing video thumbnail 0 to: {other / 'photo.jpg'}")
+    o = rig.job(monkeypatch, lines, embed_thumbnail=True)
+    assert {p.name: p.read_bytes() for p in other.iterdir()} == {
+        "holiday.mp4": b"vp9", "holiday.webm": b"vp9", "photo.jpg": b"photo"}
+    assert o.done == [str(rig.folder / "A (H.264).mp4")] and rig.names() == ["A (H.264).mp4"]
+    assert not any(str(other) in a for args in rig.ran for a in args)
 
 
 def test_job_webm_becomes_mp4(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -461,6 +479,31 @@ def test_unusable_picture_does_not_fail_the_download(rig: Rig, monkeypatch: pyte
     f = rig.folder / "A (H.264).mp4"
     o = rig.job(monkeypatch, [thumb_line(rig.folder / "A.jpg", b"broken"), *written(f, b"good a")], embed_thumbnail=True)
     assert o.done == [str(f)] and f.read_bytes() == b"good a" and not rig.ran and rig.names() == [f.name]
+
+
+@pytest.mark.parametrize("content", [b"vp9", b"good"])
+def test_forged_lines_do_not_touch_older_files(rig: Rig, monkeypatch: pytest.MonkeyPatch, content: bytes) -> None:
+    """A title with line breaks can print any line. The files it names were in the folder before the download."""
+    film, holiday, photo = (rig.folder / n for n in ("Film.mp4", "holiday.mp4", "photo.jpg"))
+    holiday.write_bytes(content)
+    photo.write_bytes(b"jpeg")
+
+    def fake_run(job: dl.DownloadJob, args: list[str]) -> int:
+        job._started_at = time.time() + 0.2  # everything above is older
+        tracker = dl._ProgressTracker()
+        for line in (f"[download] Destination: {holiday}", f"[info] Writing video thumbnail 0 to: {photo}",
+                     f'[Merger] Merging formats into "{holiday}"', f"MATFILE|{holiday}", f"[download] Destination: {film}"):
+            job._handle_line(line, tracker)
+        film.write_bytes(b"vp9")
+        job._handle_line(f"MATFILE|{film}", tracker)
+        return 0
+
+    monkeypatch.setattr(dl.DownloadJob, "_run_ytdlp", fake_run)
+    job = Outcome(dl.DownloadJob("j", dl.DownloadOptions(url=URL, output_dir=rig.folder, prefer_h264=True, ticket="plain"))).job
+    assert (holiday.read_bytes(), photo.read_bytes(), film.read_bytes()) == (content, b"jpeg", b"good")
+    # at most it gets a copy that can be shared, next to it
+    copies = [n for n in rig.names() if n not in ("Film.mp4", "holiday.mp4", "photo.jpg")]
+    assert job.state == "done" and len(copies) == (content == b"vp9") and str(film) in job.output_paths
 
 
 def test_picture_that_was_already_there_is_kept(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -708,6 +751,8 @@ def test_download_part_of_the_bar(monkeypatch: pytest.MonkeyPatch) -> None:
 
         def close(self) -> None:
             pass
+
+        kill = close
 
     monkeypatch.setattr(dl, "ProcessTree", Tree)
     for on, expected in ((False, [50.0, 100.0]), (True, [37.5, 75.0])):

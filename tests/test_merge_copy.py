@@ -715,6 +715,83 @@ def test_real_broken_copy_is_never_reported_as_done(tmp_path: Path, media, monke
     _no_leftovers(tmp_path, 0)
 
 
+# ---- a copied picture whose first frames are hidden ----------------------------------------------
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(("sound", "ext", "copied"), [
+    ("wav", "mov", True), ("ogg", "mov", False), ("opus", "mp4", True), ("m4a", "mp4", True), ("flac", "mp4", True)])
+def test_real_cut_picture_keeps_its_frames_hidden(tmp_path: Path, media, sound: str, ext: str, copied: bool) -> None:
+    """MKV cannot hide them: it would play 0.4 s that were cut off, with the new sound over them."""
+    cut, song = _cut(tmp_path, media("mp4", 0), 0.4, "cut.mp4"), tmp_path / f"song.{sound}"
+    codec = {"ogg": ("-c:a", "libvorbis"), "opus": ("-c:a", "libopus")}.get(sound, ())
+    _ff("-f", "lavfi", "-i", "sine=500:r=48000:d=1", "-ac", 2, *codec, song)
+    job, res = _join(tmp_path, "mux", [cut, song])
+    assert "ok" in res and job.plan is not None, res
+    out = res["ok"]
+    assert (out.suffix, job.plan.video_copy, job.plan.fast) == (f".{ext}", True, copied)
+    assert _pictures(out) == _pictures(cut)
+    length = cv.probe_file(cut).video.duration  # type: ignore[union-attr]
+    assert mg.video_duration(cv.probe_file(out)) == pytest.approx(length, abs=0.5 / RATE)
+
+
+@needs_ffmpeg
+def test_real_music_for_a_cut_clip_with_another_name(tmp_path: Path, media) -> None:
+    cut, song = tmp_path / "cut.3gp", tmp_path / "song.wav"
+    cut.write_bytes(_cut(tmp_path, media("mp4", 0), 0.4, "cut.mp4").read_bytes())
+    _ff("-f", "lavfi", "-i", "sine=500:r=48000:d=1", "-ac", 2, song)
+    job, res = _join(tmp_path, "music", [cut, song])
+    assert "ok" in res and job.plan is not None and job.plan.video_copy, res
+    assert res["ok"].suffix == ".mov" and _pictures(res["ok"]) == _pictures(cut)
+
+
+def _hiding(name: str, codec: str = "h264", fmt: str = "mov,mp4,m4a,3gp,3g2,mj2", **kw) -> FileInfo:
+    info = probed(name, v_stream(codec_name=codec), a_stream())
+    streams = [replace(s, **kw) if s.kind == "video" else s for s in info.streams]
+    return replace(info, streams=streams, format_name=fmt)
+
+
+@pytest.mark.parametrize(("codec", "sound", "ext", "copied"), [
+    ("h264", "pcm_s16le", "mov", True), ("h264", "eac3", "mov", True), ("h264", "vorbis", "mov", False),
+    ("mpeg4", "opus", "mov", False), ("mpeg4", "aac", "mov", True), ("h264", "aac", "mp4", True), ("vp9", "opus", "mp4", True),
+    ("vp9", "vorbis", "mp4", False), ("av1", "pcm_s16le", "mp4", False)])
+def test_container_for_a_picture_with_hidden_frames(codec: str, sound: str, ext: str, copied: bool) -> None:
+    song = probed("song.mka", a_stream(codec_name=sound))
+    for hides in ({"hidden": 0.4}, {"hidden_end": 0.4}):  # the second: 32 packets of sound come first in the file
+        p = plan("mux", _hiding("a.mp4", codec, **hides), song)
+        assert (p.ext, p.fast, p.video_copy) == (ext, copied, True)
+        assert p.reasons == (() if copied else (mg.REASON_SHARE_AUDIO,))
+
+
+@pytest.mark.parametrize(("video", "ext"), [
+    (_hiding("a.mp4"), "mkv"), (_hiding("a.mp4", hidden_end=0.03), "mkv"),  # nothing hidden, or only rounding
+    (_hiding("a.mkv", fmt="matroska,webm", hidden=0.4), "mkv"),  # it cannot hide any, so a copy shows no more than before
+    (_hiding("a.mp4", "vp9"), "mkv"), (_hiding("a.mp4", hidden=0.4), "mov")])
+def test_other_pictures_keep_their_container(video: FileInfo, ext: str) -> None:
+    assert plan("mux", video, probed("s.wav", a_stream(codec_name="pcm_s16le"))).ext == ext
+
+
+@pytest.mark.parametrize(("name", "hides", "ext"), [
+    ("a.3gp", {}, "mkv"), ("a.3gp", {"hidden": 0.4}, "mov"), ("a.mp4", {"hidden": 0.4}, "mp4"), ("a.mov", {"hidden": 0.4}, "mov"),
+    ("a.mkv", {"hidden": 0.4, "fmt": "matroska,webm"}, "mkv")])
+def test_container_of_a_clip_with_music(name: str, hides: dict, ext: str) -> None:
+    assert plan("music", _hiding(name, **hides), probed("s.wav", a_stream(codec_name="pcm_s16le"))).ext == ext
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("kind", ["sound", "picture"])
+@pytest.mark.parametrize("order", ["late+whole", "whole+late", "late+late"])
+def test_real_mkv_with_a_late_stream_is_copied_in_step(tmp_path: Path, late, kind: str, order: str) -> None:
+    clips = {}
+    for name, source in (("late", late(kind)), ("whole", late("none"))):
+        clips[name] = tmp_path / f"{name}.mkv"
+        _ff("-i", source, "-c", "copy", clips[name])
+    job, res = _join(tmp_path, "join_video", [clips[c] for c in order.split("+")], video_format="keep")
+    assert "ok" in res and job.plan is not None and job.plan.fast, (res, job.plan and job.plan.reasons)
+    shown, heard = _flash_and_beep(res["ok"])
+    assert len(shown) == len(heard) == 2 and [b - a for a, b in zip(shown, heard)] == pytest.approx([0, 0], abs=0.04)
+
+
 def test_every_reason_has_its_own_sentence() -> None:
     """Every reason has its own sentence in both languages."""
     t = i18n.Translator()

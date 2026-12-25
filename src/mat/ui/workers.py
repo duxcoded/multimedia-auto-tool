@@ -62,16 +62,23 @@ class Task(QObject):
         self._name = name
         self.cancel_event = threading.Event()
         self.running = False
+        self._thread: threading.Thread | None = None
         self._over.connect(self._cleanup)
 
     def start(self) -> "Task":
         _live.add(self)
         self.running = True
-        threading.Thread(target=self._run, name=self._name, daemon=True).start()
+        self._thread = threading.Thread(target=self._run, name=self._name, daemon=True)
+        self._thread.start()
         return self
 
     def cancel(self) -> None:
         self.cancel_event.set()
+
+    def wait(self, timeout: float) -> None:
+        """Wait until ``fn`` has returned, at most *timeout* seconds. Only for quitting: it blocks the UI."""
+        if self._thread is not None:
+            self._thread.join(timeout)
 
     @property
     def cancelled(self) -> bool:

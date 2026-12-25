@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -33,6 +32,7 @@ from mat.ui.widgets.common import (
     FieldLabel,
     PageHeader,
     PathPicker,
+    PlainLabel,
     SegmentedControl,
     Spinner,
     combo_value,
@@ -96,7 +96,7 @@ class SettingsPage(QWidget):
                                        ("dark", "settings.theme_dark", None),
                                        ("auto", "settings.theme_auto_short", None)), g)
         self.theme.changed.connect(self._on_theme)
-        self.theme_hint = QLabel(g)
+        self.theme_hint = PlainLabel(parent=g)
         self.theme_hint.setObjectName("hintLabel")
         self.chk_updates = QCheckBox(g)
         self.chk_updates.toggled.connect(self._on_check_updates)
@@ -124,7 +124,7 @@ class SettingsPage(QWidget):
         tpl_row.addWidget(self.template, 1)
         tpl_row.addWidget(self.btn_template_reset)
         tpl_box.addLayout(tpl_row)
-        self.template_hint = QLabel(d)
+        self.template_hint = PlainLabel(parent=d)
         self.template_hint.setObjectName("hintLabel")
         self.template_hint.setWordWrap(True)
         tpl_box.addWidget(self.template_hint)
@@ -159,7 +159,7 @@ class SettingsPage(QWidget):
         hw_row.addWidget(self.btn_redetect)
         self.hw_spinner = Spinner(16, c)
         hw_row.addWidget(self.hw_spinner)
-        self.hw_status = QLabel(c)
+        self.hw_status = PlainLabel(parent=c)
         self.hw_status.setObjectName("hintLabel")
         self.hw_status.setWordWrap(True)
         hw_row.addWidget(self.hw_status, 1)

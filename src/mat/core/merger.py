@@ -104,6 +104,8 @@ _WEBM_VIDEO = frozenset({"vp8", "vp9", "av1"})
 _WEBM_AUDIO = frozenset({"opus", "vorbis"})
 _SHARE_MP4_VIDEO = frozenset({"h264", "hevc", "av1", "vp9"})
 _SHARE_MP4_AUDIO_COPY = frozenset({"aac", "mp3"})
+# Sound that MOV takes as it is. Not FLAC and Opus, and not Vorbis: it can be written, but hardly any player reads it there.
+_MOV_AUDIO = frozenset({"aac", "mp3", "alac", "ac3", "eac3", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le"})
 _HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
 # Stream copy keeps only the first file's codec header. Vorbis is never copied: its setup header (codebooks)
 # depends on the encoder settings, so later files would decode with the wrong codebooks. FLAC is not in this table:
@@ -115,7 +117,7 @@ _COPY_AUDIO_EXT: dict[str, str] = {
 _NEVER_COPY_AUDIO = frozenset({"vorbis"})
 # The header of FLAC (STREAMINFO) holds the length and the MD5 of its own file, so it differs between any two files.
 _PER_FILE_HEADER = frozenset({"flac"})
-# Containers that store timestamps: the length of their streams is exact. A bare .mp3 / .aac may only be estimated.
+# Containers that store timestamps: the length of their streams is exact. That of an .mp3 is what its header says.
 _TIMED_FORMATS = frozenset({"mov", "matroska", "ogg", "wav"})
 START_TOLERANCE_S = 0.1  # a Matroska file starting late; sound other than AAC hidden before the start
 AAC_PADDING_FRAMES = 3  # padding of the encoder is normal: 1 frame (ffmpeg) to 2112 samples (Apple), 0.26 s at 8 kHz
@@ -535,6 +537,8 @@ def _plan_music(opts: MergeOptions, infos: list[FileInfo], errs: list[_Issue], w
     if not has_orig:
         warns.append((WARN_NO_ORIG_AUDIO, {}))
     ext = _music_ext(vin.path)
+    if not tl.extend_video and _would_show_hidden(vi, ext):
+        ext, _keeps = _hiding_container(vi.video.codec if vi.video else "", "aac")
     acodec, _ = _music_audio(ext, mi)
     assert vi.video is not None
     music_used = (tl.length - tl.at) if tl.loop else max(0.0, min(tl.usable, tl.length - tl.at))
@@ -560,6 +564,24 @@ def _mux_container(vcodec: str, acodec: str) -> str:
     if vcodec in _WEBM_VIDEO and acodec in _WEBM_AUDIO:
         return "webm"
     return "mkv"
+
+
+def _would_show_hidden(info: FileInfo, ext: str) -> bool:
+    """Pure. The picture has frames in front of its start that only the edit list of its MP4 / MOV hides (cut without
+    re-encoding). A copy into Matroska / WebM shows them: 90 frames instead of 66, and the file gets longer by as much.
+
+    ``hidden`` misses them when the file begins with a second of sound; then they are counted in ``hidden_end``."""
+    v = info.video
+    if v is None or ext in _MP4_EXTS or "mov" not in info.format_name:
+        return False
+    return v.hidden > 0 or v.hidden_end * (v.fps or 0.0) > END_TOLERANCE_FRAMES
+
+
+def _hiding_container(vcodec: str, acodec: str) -> tuple[str, bool]:
+    """(container with edit lists for this picture, whether the sound can be copied into it)."""
+    if vcodec in ("vp9", "av1"):  # MOV takes neither of the two
+        return "mp4", acodec in _MP4_AUDIO
+    return "mov", acodec in _MOV_AUDIO
 
 
 def _plan_mux(opts: MergeOptions, infos: list[FileInfo], errs: list[_Issue], warns: list[_Issue]) -> MergePlan:
@@ -594,6 +616,10 @@ def _plan_mux(opts: MergeOptions, infos: list[FileInfo], errs: list[_Issue], war
             audio, reasons = "aac", (REASON_SHARE_AUDIO,)
     else:
         ext = _mux_container(vcodec, acodec)
+        if _would_show_hidden(vi, ext):
+            ext, keeps = _hiding_container(vcodec, acodec)
+            if not keeps:
+                audio, reasons = "aac", (REASON_SHARE_AUDIO,)
     seek = max(0.0, -offset)
     used = max(0.0, min(a - seek, total - max(0.0, offset)))
     return _plan(
@@ -1269,8 +1295,9 @@ def _cmd_join_audio(plan: MergePlan, ffmpeg: Path, out: Path, work: Path) -> Mer
         assert a0 is not None
         args = _head(ffmpeg) + ["-f", "concat", "-safe", "0", "-i", str(lst), "-map", f"0:{a0.index}", "-c", "copy",
                                 "-map_metadata", "-1", *title, *_rf64(plan.ext), *_faststart(plan.ext), str(out)]
+        lengths = [plan.infos[s.index].duration if plan.infos[s.index].counted else None for s in plan.segments]
         return MergeCommand(passes=(tuple(args),), durations=(plan.duration,), weights=(1.0,),
-                            files=((lst, concat_list_text(paths_)),))
+                            files=((lst, concat_list_text(paths_, lengths)),))
 
     target = _join_audio_target(opts, plan.infos)
     n = len(plan.segments)
@@ -1279,9 +1306,10 @@ def _cmd_join_audio(plan: MergePlan, ffmpeg: Path, out: Path, work: Path) -> Mer
     norm = f"{cv.LOUDNORM}," if opts.loudnorm else ""  # before aresample: loudnorm itself resamples to 192 kHz
     fmt = f"aresample={target.sample_rate},aformat=sample_fmts=fltp:channel_layouts={target.layout}"
     graph: list[str] = []
-    # FLAC songs that are not trimmed keep every sample: a length in milliseconds would cut or pad their end
-    whole = [i for i, seg in enumerate(plan.segments) if _all_flac(plan.infos) and seg.start == 0
-             and seg.duration == audio_duration(plan.infos[seg.index])]
+    # FLAC songs that are not trimmed keep every sample: a length in milliseconds would cut or pad their end. A song
+    # without a stored length is also read to its end: damage in the file can make the counted length a little wrong
+    whole = [i for i, seg in enumerate(plan.segments) if (_all_flac(plan.infos) or plan.infos[seg.index].counted)
+             and seg.start == 0 and seg.duration == audio_duration(plan.infos[seg.index])]
     for i, seg in enumerate(plan.segments):
         if i in whole:
             graph.append(f"[{i}:a:0]{norm}{fmt},asetpts=PTS-STARTPTS[a{i}]")
@@ -1351,9 +1379,16 @@ def concat_quote(path: Path) -> str:
     return "file '" + str(path).replace("'", "'\\''") + "'"
 
 
-def concat_list_text(paths: Sequence[Path]) -> str:
-    """Pure. Whole ``-f concat`` list (``ffconcat version 1.0`` header, one file per line)."""
-    return "ffconcat version 1.0\n" + "".join(concat_quote(Path(p)) + "\n" for p in paths)
+def concat_list_text(paths: Sequence[Path], lengths: Sequence[float | None] = ()) -> str:
+    """Pure. Whole ``-f concat`` list (``ffconcat version 1.0`` header, one file per line).
+
+    *lengths*: seconds of a file that does not store its length. ffmpeg would guess it and start the next file there."""
+    lines = ["ffconcat version 1.0"]
+    for i, p in enumerate(paths):
+        lines.append(concat_quote(Path(p)))
+        if i < len(lengths) and lengths[i] is not None:
+            lines.append(f"duration {lengths[i]:.6f}")
+    return "\n".join(lines) + "\n"
 
 
 def fmt_s(seconds: float) -> str:
@@ -1410,8 +1445,8 @@ def copied_stream_errors(plan: MergePlan, out: FileInfo) -> list[str]:
     :func:`plan_merge` already refuses files that cannot be copied one after the other; this looks at the result,
     because ffmpeg ends with exit code 0 either way. The length of the whole file is not enough: the sound can be
     right while the picture is not. A stream lasts at least as long as that stream of all the sources (as far as the
-    files tell), and at most as long as all the files. Sources whose length is only an estimate are not judged."""
-    if any(not _TIMED_FORMATS & set(i.format_name.split(",")) for i in plan.infos):
+    files tell), and at most as long as all the files. Sources whose length may be wrong are not judged."""
+    if any(not i.counted and not _TIMED_FORMATS & set(i.format_name.split(",")) for i in plan.infos):
         return []
     slack = COPY_TOLERANCE_S[0] + COPY_TOLERANCE_S[1] * (len(plan.infos) - 1)
     wrong: list[str] = []
@@ -1592,7 +1627,7 @@ class MergeJob(JobBase):
             return []
         assert self.partial_path is not None
         try:
-            out = cv.probe_in_job(self, self.partial_path)
+            out = cv.probe_in_job(self, self.partial_path, count=True)
         except ConvertError as exc:
             if exc.key != errors.PROBE_FAILED:  # a busy disk or a missing ffprobe says nothing about the file: keep it
                 self._emit_log(f"length of the joined file not checked: {exc.raw_log or exc.key}")

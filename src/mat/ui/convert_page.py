@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
-    QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -48,6 +47,7 @@ from mat.ui.widgets.common import (
     FieldLabel,
     PageHeader,
     PathPicker,
+    PlainLabel,
     Spinner,
     combo_value,
     fill_combo,
@@ -195,7 +195,7 @@ class ConvertPage(QWidget):
 
         foot = QHBoxLayout()
         foot.setSpacing(12)
-        self.footer_hint = QLabel(card)
+        self.footer_hint = PlainLabel(parent=card)
         self.footer_hint.setObjectName("hintLabel")
         self.footer_hint.setWordWrap(True)
         foot.addWidget(self.footer_hint, 1)
@@ -239,9 +239,9 @@ class ConvertPage(QWidget):
         self.quality.valueChanged.connect(self._update_quality_hint)
         qbox.addWidget(self.quality)
         qlabels = QHBoxLayout()
-        self.lbl_q_small = QLabel(tab)
-        self.lbl_q_mid = QLabel(tab)
-        self.lbl_q_high = QLabel(tab)
+        self.lbl_q_small = PlainLabel(parent=tab)
+        self.lbl_q_mid = PlainLabel(parent=tab)
+        self.lbl_q_high = PlainLabel(parent=tab)
         for lbl, align in ((self.lbl_q_small, Qt.AlignmentFlag.AlignLeft), (self.lbl_q_mid, Qt.AlignmentFlag.AlignHCenter),
                            (self.lbl_q_high, Qt.AlignmentFlag.AlignRight)):
             lbl.setObjectName("scaleLabel")
@@ -263,7 +263,7 @@ class ConvertPage(QWidget):
         hw.addWidget(self.hw_spinner)
         hw.addStretch(1)
         hw_box.addLayout(hw)
-        self.hw_status = QLabel(tab)
+        self.hw_status = PlainLabel(parent=tab)
         self.hw_status.setObjectName("hintLabel")
         self.hw_status.setWordWrap(True)
         hw_box.addWidget(self.hw_status)
@@ -274,14 +274,14 @@ class ConvertPage(QWidget):
         trim_box.setSpacing(4)
         trim = QHBoxLayout()
         trim.setSpacing(8)
-        self.lbl_trim_from = QLabel(tab)
+        self.lbl_trim_from = PlainLabel(parent=tab)
         trim.addWidget(self.lbl_trim_from)
         self.trim_start = QLineEdit(tab)
         self.trim_start.setFixedWidth(112)
         self.trim_start.editingFinished.connect(self._validate_trim)
         trim.addWidget(self.trim_start)
         trim.addSpacing(8)
-        self.lbl_trim_to = QLabel(tab)
+        self.lbl_trim_to = PlainLabel(parent=tab)
         trim.addWidget(self.lbl_trim_to)
         self.trim_end = QLineEdit(tab)
         self.trim_end.setFixedWidth(112)
@@ -289,7 +289,7 @@ class ConvertPage(QWidget):
         trim.addWidget(self.trim_end)
         trim.addStretch(1)
         trim_box.addLayout(trim)
-        self.trim_hint = QLabel(tab)
+        self.trim_hint = PlainLabel(parent=tab)
         self.trim_hint.setObjectName("hintLabel")
         self.trim_hint.setWordWrap(True)
         trim_box.addWidget(self.trim_hint)
@@ -332,7 +332,7 @@ class ConvertPage(QWidget):
         badges.addWidget(self.badge_lossless)
         badges.addWidget(self.badge_hires)
         badges.addWidget(self.badge_lossy)
-        self.hires_hint = QLabel(tab)
+        self.hires_hint = PlainLabel(parent=tab)
         self.hires_hint.setObjectName("hintLabel")
         self.hires_hint.setWordWrap(True)
         badges.addWidget(self.hires_hint, 1)

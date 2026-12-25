@@ -3,6 +3,7 @@ spinner, banner, badge, combo helpers and text formatting."""
 
 from __future__ import annotations
 
+import html
 import logging
 import math
 import os
@@ -250,6 +251,30 @@ def set_combo_enabled_values(combo: QComboBox, allowed: Sequence[str] | None) ->
 
 # ---- widgets ------------------------------------------------------------------------------
 
+def plain_tooltip(text: str, wrap: bool = False) -> str:
+    """Tooltip that shows *text* literally: Qt guesses the format of a tooltip and has no switch for it, so a text
+    with a "<" is escaped. *wrap*: break long lines (Qt only does so in HTML)."""
+    if text and (wrap or "<" in text):
+        return f"<qt>{html.escape(text).replace(chr(10), '<br>')}</qt>"
+    return text
+
+
+class PlainLabel(QLabel):
+    """Label whose text and tooltip are always shown literally, never as HTML.
+
+    Every label with a text is one: names of files and videos, texts of web pages and error output end up in most of
+    them. The rare label that wants a link is an ordinary ``QLabel`` with ``setTextFormat(RichText)`` and a text made
+    here; one that only shows a picture is an ordinary ``QLabel`` too."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        super().setTextFormat(Qt.TextFormat.PlainText)
+        super().setText(text)
+
+    def setToolTip(self, text: str) -> None:  # noqa: N802
+        super().setToolTip(plain_tooltip(text))
+
+
 class Card(QFrame):
     """Rounded panel with an optional title row (title + right-aligned header widgets)."""
 
@@ -263,7 +288,7 @@ class Card(QFrame):
         outer.setSpacing(12)
         self.header = QHBoxLayout()
         self.header.setSpacing(8)
-        self.title = QLabel(self)
+        self.title = PlainLabel(parent=self)
         self.title.setObjectName("cardTitle")
         self.header.addWidget(self.title)
         self.header.addStretch(1)
@@ -289,10 +314,10 @@ class PageHeader(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 4)
         lay.setSpacing(2)
-        self.title = QLabel(self)
+        self.title = PlainLabel(parent=self)
         self.title.setObjectName("pageTitle")
         lay.addWidget(self.title)
-        self.subtitle = QLabel(self)
+        self.subtitle = PlainLabel(parent=self)
         self.subtitle.setObjectName("pageSubtitle")
         self.subtitle.setWordWrap(True)
         lay.addWidget(self.subtitle)
@@ -305,11 +330,11 @@ class PageHeader(QWidget):
             self.subtitle.setText(tr(self._subtitle_key))
 
 
-class FieldLabel(QLabel):
+class FieldLabel(PlainLabel):
     """Left-column form label."""
 
     def __init__(self, key: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+        super().__init__(parent=parent)
         self.key = key
         self.setObjectName("fieldLabel")
         self.retranslate()
@@ -445,7 +470,7 @@ class Banner(QFrame):
         self.icon = QLabel(self)
         self.icon.setFixedSize(18, 18)
         lay.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
-        self.text = QLabel(self)
+        self.text = PlainLabel(parent=self)
         self.text.setObjectName("bannerText")
         self.text.setWordWrap(True)
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -476,11 +501,11 @@ class Banner(QFrame):
         self._paint_icon()
 
 
-class Badge(QLabel):
+class Badge(PlainLabel):
     """Small rounded pill (``Lossless``, ``Hi-Res``, counts)."""
 
     def __init__(self, kind: str = "neutral", parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+        super().__init__(parent=parent)
         self.setObjectName("badge")
         self.setProperty("kind", kind)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -508,12 +533,12 @@ class InfoTip(QLabel):
         self.setPixmap(themed_icon("icons/info.svg", "fg_muted", 16).pixmap(16, 16))
 
 
-class ElidedLabel(QLabel):
+class ElidedLabel(PlainLabel):
     """Single-line label that elides the middle/end of long text instead of growing."""
 
     def __init__(self, text: str = "", mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
                  parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+        super().__init__(parent=parent)
         self._full = text
         self._mode = mode
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -550,8 +575,8 @@ class ElidedLabel(QLabel):
         self.setToolTip(self._full if shown != self._full else "")
 
 
-class ClampedLabel(QLabel):
-    """Word-wrapped plain-text label limited to *max_lines*; the last visible line ends in an ellipsis.
+class ClampedLabel(PlainLabel):
+    """Word-wrapped label limited to *max_lines*; the last visible line ends in an ellipsis.
 
     The height always matches the lines shown (never a half-cut line) and the width hint is 0, so
     long titles cannot widen their parent. The full text is in the tooltip when it is cut.
@@ -559,11 +584,10 @@ class ClampedLabel(QLabel):
 
     def __init__(self, text: str = "", max_lines: int = 2, parent: QWidget | None = None, *,
                  max_width: int | None = None) -> None:
-        super().__init__(parent)
+        super().__init__(parent=parent)
         self._full = text
         self._max_lines = max(1, max_lines)
         self._max_width = max_width  # set: width hint = text width up to this (toasts); else 0
-        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.setSizePolicy(QSizePolicy.Policy.Ignored if max_width is None else QSizePolicy.Policy.Preferred,
                            QSizePolicy.Policy.Fixed)

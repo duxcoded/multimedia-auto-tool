@@ -184,7 +184,7 @@ def test_probe_and_download_ask_for_the_bundle(tmp_path, monkeypatch) -> None:
         dl.probe("https://a.b/c")
     with pytest.raises(dl.DownloadError):
         dl.probe("https://a.b/c", playlist=True)
-    dl.DownloadJob("x", dl.DownloadOptions(url="https://a.b/c", output_dir=Path("out"))).run()
+    dl.DownloadJob("x", dl.DownloadOptions(url="https://a.b/c", output_dir=Path("out"), ticket="plain")).run()
     assert len(seen) == 3
     for args, kw in seen:
         assert kw["ca_bundle"] is True and args[1:3] == ["--compat-options", "no-certifi"]

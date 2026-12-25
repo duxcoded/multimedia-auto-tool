@@ -47,6 +47,7 @@ VIDEO_UNAVAILABLE = "error.video_unavailable"
 AGE_RESTRICTED = "error.age_restricted"
 RATE_LIMITED = "error.rate_limited"
 DISK_FULL = "error.disk_full"
+OUT_OF_MEMORY = "error.out_of_memory"  # of the computer, or of what the app lets yt-dlp use
 OUTPUT_DIR = "error.output_dir"  # {path}
 INVALID_URL = "error.invalid_url"  # {url}
 FILE_NOT_FOUND = "error.file_not_found"  # {path}
@@ -54,6 +55,19 @@ PROBE_FAILED = "error.probe_failed"  # {name}
 FFMPEG_FAILED = "error.ffmpeg_failed"
 HW_ENCODER_FAILED = "error.hw_encoder_failed"
 H264_FAILED = "error.h264_failed"  # {name}; downloaded, but not converted to H.264
+
+# ---- videos of a web page (mat.core.pagepick)
+NO_VIDEO_ON_PAGE = "error.no_video_on_page"
+PICK_GONE = "error.pick_gone"  # the chosen video is not on the page any more
+PICK_REQUIRED = "error.pick_required"  # the app cannot choose for the user
+PICK_LIVE = "error.pick_live"
+PICK_TOO_LONG = "error.pick_too_long"  # its playlist is longer than the app reads
+SCAN_UNSAFE = "error.scan_unsafe"  # the page leads into the local network, or the guard does not work
+BOT_CHECK_PAGE = "error.bot_check_page"
+
+PAGE_KEYS: frozenset[str] = frozenset(
+    {NO_VIDEO_ON_PAGE, PICK_GONE, PICK_REQUIRED, PICK_LIVE, PICK_TOO_LONG, SCAN_UNSAFE, BOT_CHECK_PAGE}
+)
 
 # ---- merge page (mat.core.merger): MergePlan.errors and MergeJob failures
 MERGE_TOO_FEW = "error.merge_too_few"  # {min}
@@ -86,10 +100,10 @@ ALL_KEYS: frozenset[str] = frozenset(
         GENERIC, NETWORK, CERTIFICATE, TIMEOUT, CANCELLED, ENGINE_MISSING, ENGINE_OUTDATED, BOT_CHECK, LOGIN_REQUIRED,
         LOGIN_REQUIRED_PLATFORM, NO_VIDEO, PREMIUM_REQUIRED, DRM_PROTECTED, HTTP_FORBIDDEN, FORMAT_UNAVAILABLE,
         SITE_CHANGED, PRIVATE_VIDEO, GEO_BLOCKED, UNSUPPORTED_URL, VIDEO_UNAVAILABLE,
-        AGE_RESTRICTED, RATE_LIMITED, DISK_FULL, OUTPUT_DIR, INVALID_URL, FILE_NOT_FOUND, PROBE_FAILED,
+        AGE_RESTRICTED, RATE_LIMITED, DISK_FULL, OUT_OF_MEMORY, OUTPUT_DIR, INVALID_URL, FILE_NOT_FOUND, PROBE_FAILED,
         FFMPEG_FAILED, HW_ENCODER_FAILED, H264_FAILED,
     }
-) | MERGE_KEYS
+) | MERGE_KEYS | PAGE_KEYS
 
 
 class MatError(RuntimeError):
@@ -254,6 +268,31 @@ _OUTDATED_HINTS = re.compile(
 )
 
 
+# The page plugin (resources/ytdlp_plugins/mat/.../mat_page.py) ends with "MATPICK <code>: ...". Only its own error line
+# counts: a title may hold the same words. "dash" comes from a check inside every extractor.
+_PLUGIN_ERROR = re.compile(r"^ERROR: \[mat:page\] (?:\S+: )?MATPICK ([a-z]+): ?(.*)$", re.MULTILINE)
+_DASH_ERROR = re.compile(r"^ERROR: \[[^\]\n]+\] .*MATPICK (dash): ?(.*)$", re.MULTILINE)
+_PLUGIN_KEYS = {
+    "guard": SCAN_UNSAFE, "blocked": SCAN_UNSAFE, "dash": SCAN_UNSAFE, "slow": TIMEOUT, "drm": DRM_PROTECTED,
+    "busy": RATE_LIMITED, "net": NETWORK, "denied": HTTP_FORBIDDEN,
+    "live": PICK_LIVE, "large": PICK_TOO_LONG, "gone": PICK_GONE, "notpage": PICK_GONE, "run": PICK_GONE, "key": PICK_GONE,
+}
+_OUT_OF_MEMORY = re.compile(r"^(?:ERROR: .*)?\bMemoryError\b|^ERROR: .*(?:cannot allocate memory|WinError (?:8|14|1455)\b)",
+                            re.IGNORECASE | re.MULTILINE)
+_BOT_CHECK_PAGE = re.compile(r"anti-bot|cloudflare|captcha", re.IGNORECASE)
+
+
+def plugin_error(text: str) -> tuple[str, str]:
+    """Pure: ``(code, rest of the line)`` of an error of the page plugin, ``("", "")`` when there is none."""
+    m = _PLUGIN_ERROR.search(text) or _DASH_ERROR.search(text)
+    return (m.group(1), m.group(2)) if m else ("", "")
+
+
+def classify_page_error(text: str) -> str:
+    """Pure: a web page of an unknown site could not be opened -> i18n key."""
+    return BOT_CHECK_PAGE if _BOT_CHECK_PAGE.search(text) else classify_ytdlp_error(text)
+
+
 def _error_lines(text: str) -> str:
     """Lines yt-dlp marks as errors; whole text when there are none."""
     lines = [ln for ln in text.splitlines() if "ERROR:" in ln or ln.lstrip().lower().startswith("error")]
@@ -264,6 +303,13 @@ def classify_ytdlp_error(text: str) -> str:
     """Pure: yt-dlp stderr/stdout -> i18n key (see module doc). Defaults to ``error.generic``."""
     if not text or not text.strip():
         return GENERIC
+    if _OUT_OF_MEMORY.search(text):  # often a traceback, without an error line
+        return OUT_OF_MEMORY
+    code, rest = plugin_error(text)
+    if code == "page":
+        return classify_page_error(rest) if rest else GENERIC
+    if code:
+        return _PLUGIN_KEYS.get(code, GENERIC)
     focus = _error_lines(text)
     for key, rx in _YTDLP_COMPILED:
         if rx.search(focus):
@@ -280,6 +326,8 @@ def classify_ytdlp_failure(text: str, url: str = "") -> tuple[str, dict[str, Any
     ``error.login_required_platform`` with ``{"platform": <brand name>}``; other keys get ``{}``.
     """
     key = classify_ytdlp_error(text)
+    if key == HTTP_FORBIDDEN and "[generic]" in text and _BOT_CHECK_PAGE.search(_error_lines(text)):
+        return BOT_CHECK_PAGE, {}
     if key == LOGIN_REQUIRED and url:
         platform = platforms.detect(url)
         if platform is not None:

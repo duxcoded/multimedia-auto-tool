@@ -9,7 +9,7 @@ from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from mat.core.i18n import tr
-from mat.ui.widgets.common import set_icon, set_prop, themed_icon
+from mat.ui.widgets.common import PlainLabel, set_icon, set_prop, themed_icon
 
 
 class DropArea(QFrame):
@@ -31,11 +31,11 @@ class DropArea(QFrame):
         root.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
         texts = QVBoxLayout()
         texts.setSpacing(2)
-        self.hint = QLabel(self)
+        self.hint = PlainLabel(parent=self)
         self.hint.setObjectName("dropHint")
         self.hint.setWordWrap(True)
         texts.addWidget(self.hint)
-        self.sub = QLabel(self)
+        self.sub = PlainLabel(parent=self)
         self.sub.setObjectName("dropSub")
         self.sub.setWordWrap(True)
         texts.addWidget(self.sub)

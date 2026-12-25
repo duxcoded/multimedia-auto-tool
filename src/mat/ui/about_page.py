@@ -44,6 +44,7 @@ from mat.ui.widgets.common import (
     ElidedLabel,
     FlowLayout,
     PageHeader,
+    PlainLabel,
     Spinner,
     format_date,
     hline,
@@ -174,10 +175,10 @@ class AboutPage(QWidget):
         row.addWidget(self.logo, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(4)
-        self.app_name = QLabel(card)
+        self.app_name = PlainLabel(parent=card)
         self.app_name.setObjectName("heroTitle")
         col.addWidget(self.app_name)
-        self.tagline = QLabel(card)
+        self.tagline = PlainLabel(parent=card)
         self.tagline.setObjectName("hintLabel")
         col.addWidget(self.tagline)
         col.addSpacing(6)
@@ -185,13 +186,13 @@ class AboutPage(QWidget):
         meta.setSpacing(8)
         self.version_badge = Badge("accent", card)
         meta.addWidget(self.version_badge)
-        self.date_label = QLabel(card)
+        self.date_label = PlainLabel(parent=card)
         self.date_label.setObjectName("metaLabel")
         meta.addWidget(self.date_label)
-        self.dot = QLabel("·", card)
+        self.dot = PlainLabel("·", card)
         self.dot.setObjectName("hintLabel")
         meta.addWidget(self.dot)
-        self.author_label = QLabel(card)
+        self.author_label = PlainLabel(parent=card)
         self.author_label.setObjectName("metaLabel")
         meta.addWidget(self.author_label)
         meta.addStretch(1)
@@ -223,7 +224,7 @@ class AboutPage(QWidget):
         self.app_status_icon = QLabel(card)
         self.app_status_icon.setFixedSize(20, 20)
         row.addWidget(self.app_status_icon, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.app_status = QLabel(card)
+        self.app_status = PlainLabel(parent=card)
         self.app_status.setObjectName("statusText")
         self.app_status.setWordWrap(True)
         row.addWidget(self.app_status, 1)
@@ -239,7 +240,7 @@ class AboutPage(QWidget):
         rp = QVBoxLayout(self.release_panel)
         rp.setContentsMargins(14, 12, 14, 12)
         rp.setSpacing(8)
-        self.changelog_title = QLabel(self.release_panel)
+        self.changelog_title = PlainLabel(parent=self.release_panel)
         self.changelog_title.setObjectName("subTitle")
         rp.addWidget(self.changelog_title)
         self.changelog = QTextBrowser(self.release_panel)
@@ -258,7 +259,7 @@ class AboutPage(QWidget):
         self.install_bar.setTextVisible(False)
         self.install_bar.setFixedHeight(6)
         prow.addWidget(self.install_bar, 1)
-        self.install_label = QLabel(self.release_panel)
+        self.install_label = PlainLabel(parent=self.release_panel)
         self.install_label.setObjectName("hintLabel")
         prow.addWidget(self.install_label)
         rp.addLayout(prow)
@@ -283,18 +284,18 @@ class AboutPage(QWidget):
         self.platform_list = QWidget(card)
         self.platform_list.setObjectName("platformList")
         flow = FlowLayout(self.platform_list, 8, 8)
-        self.platform_chips: list[QLabel] = []
+        self.platform_chips: list[PlainLabel] = []
         for platform in platforms.POPULAR:
-            chip = QLabel(platform.name, self.platform_list)  # brand name: never translated
+            chip = PlainLabel(platform.name, self.platform_list)  # brand name: never translated
             chip.setObjectName("platformChip")
             chip.setAccessibleName(platform.name)
             flow.addWidget(chip)
             self.platform_chips.append(chip)
         card.body.addWidget(self.platform_list)
-        self.platforms_more = QLabel(card)
+        self.platforms_more = PlainLabel(parent=card)
         self.platforms_more.setWordWrap(True)
         card.body.addWidget(self.platforms_more)
-        self.platforms_note = QLabel(card)
+        self.platforms_note = PlainLabel(parent=card)
         self.platforms_note.setObjectName("hintLabel")
         self.platforms_note.setWordWrap(True)
         card.body.addWidget(self.platforms_note)
@@ -317,14 +318,14 @@ class AboutPage(QWidget):
         grid.setVerticalSpacing(6)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(2, 1)
-        self.col_headers = [QLabel(card) for _ in range(4)]
+        self.col_headers = [PlainLabel(parent=card) for _ in range(4)]
         for c, lbl in enumerate(self.col_headers):
             lbl.setObjectName("columnHeader")
             grid.addWidget(lbl, 0, c)
         self._engine_widgets: dict[str, dict[str, Any]] = {}
         for r, name in enumerate(ENGINE_ROWS, start=1):
             w: dict[str, Any] = {}
-            w["name"] = QLabel(name, card)
+            w["name"] = PlainLabel(name, card)
             w["name"].setObjectName("engineName")
             w["installed"] = ElidedLabel("", parent=card)
             w["latest"] = ElidedLabel("", parent=card)
@@ -354,7 +355,7 @@ class AboutPage(QWidget):
         foot.setSpacing(10)
         self.engine_spinner = Spinner(18, card)
         foot.addWidget(self.engine_spinner)
-        self.engine_status = QLabel(card)
+        self.engine_status = PlainLabel(parent=card)
         self.engine_status.setObjectName("hintLabel")
         self.engine_status.setWordWrap(True)
         foot.addWidget(self.engine_status, 1)
@@ -372,10 +373,10 @@ class AboutPage(QWidget):
     def _build_license_card(self, parent: QWidget) -> Card:
         card = Card("about.third_party", parent)
         self.license_card = card
-        self.third_party = QLabel(card)
+        self.third_party = PlainLabel(parent=card)
         self.third_party.setWordWrap(True)
         card.body.addWidget(self.third_party)
-        self.license = QLabel(card)
+        self.license = PlainLabel(parent=card)
         self.license.setObjectName("hintLabel")
         self.license.setWordWrap(True)
         card.body.addWidget(self.license)

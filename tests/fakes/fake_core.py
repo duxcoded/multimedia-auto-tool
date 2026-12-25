@@ -12,8 +12,6 @@
 
 from __future__ import annotations
 
-import dataclasses
-
 import threading
 import types
 import uuid
@@ -23,41 +21,26 @@ from typing import Any
 
 from PySide6.QtCore import QObject, Signal
 
+from mat.core.converter import ConvertError, ConvertOptions, FileInfo, StreamInfo
+from mat.core.downloader import PROBE_TIMEOUT, DownloadError, DownloadOptions, MediaInfo
+from mat.core.errors import MatError
+from mat.core.hwaccel import HwCaps
+from mat.core.pagepick import PickInfo
 from mat.ui.backend import Backend
 
+# Options and results are the classes of the core itself: a field that is renamed there breaks the UI tests.
 # ---------------------------------------------------------------------------- downloader
 
 
-@dataclass(frozen=True)
-class DownloadOptions:
-    url: str
-    mode: str = "video"
-    quality: str = "best"
-    container: str = "mp4"
-    audio_format: str = "mp3"
-    playlist: bool = False
-    subtitles: bool = False
-    subtitle_langs: str = "vi,en"
-    embed_thumbnail: bool = False
-    prefer_h264: bool = False
-    cookies_file: str = ""
-    output_dir: Path = field(default_factory=lambda: Path.home() / "Videos" / "Multimedia Auto Tool")
-    filename_template: str = "%(title).80s [%(id)s].%(ext)s"
-    rate_limit: str = ""
-
-
-@dataclass(frozen=True)
-class MediaInfo:
-    url: str
-    title: str
-    uploader: str
-    duration: float | None
-    thumbnail_url: str | None
-    formats: list = field(default_factory=list)
-    is_playlist: bool = False
-    entries: int = 1
-    available_heights: tuple[int, ...] = ()
-    raw: dict = field(default_factory=dict)
+def make_pick(n: int = 1, **kw: Any) -> PickInfo:
+    """A plausible film; *n* makes the key, title and file differ."""
+    values: dict[str, Any] = {
+        "key": f"v1-{n:012x}-{n:012x}-n-{n:012x}-5400000", "kind": "hls", "title": f"Film {n}",
+        "host": "video.example.com", "file": f"film-{n}.m3u8", "duration": 5400.0, "width": 1920, "height": 1080,
+        "size": None, "live": False, "drm": False, "twin": False, "suspected": False, "image": None,
+    }
+    values.update(kw)
+    return PickInfo(**values)
 
 
 def make_media_info(url: str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ", **kw: Any) -> MediaInfo:
@@ -67,110 +50,22 @@ def make_media_info(url: str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ", **
         "uploader": "Blender Studio",
         "duration": 634.0,
         "thumbnail_url": None,
+        "formats": [],
+        "is_playlist": False,
+        "entries": 1,
         "available_heights": (2160, 1440, 1080, 720, 480, 360),
+        "raw": {},
     }
     values.update(kw)
     return MediaInfo(**values)
 
 
-class DownloadError(RuntimeError):
-    def __init__(self, key: str, raw_log: str = "", **params: Any) -> None:
-        super().__init__(key)
-        self.key = key
-        self.raw_log = raw_log
-        self.params = params
-
-
 # ---------------------------------------------------------------------------- converter
 
 
-@dataclass(frozen=True)
-class ConvertOptions:
-    input_path: Path
-    output_dir: Path | None = None
-    kind: str = "video"
-    preset: str = "mp4_h264"
-    resolution: str = "keep"
-    fps: str = "keep"
-    crf: int | None = None
-    hw_accel: bool = True
-    trim_start: float | None = None
-    trim_end: float | None = None
-    sample_rate: str = "keep"
-    bit_depth: str = "keep"
-    loudnorm: bool = False
-    audio_bitrate: str | None = None
-
-
-@dataclass(frozen=True)
-class StreamInfo:
-    index: int
-    kind: str
-    codec: str
-    width: int | None = None
-    height: int | None = None
-    fps: float | None = None
-    sample_rate: int | None = None
-    channels: int | None = None
-    bit_depth: int | None = None
-    bitrate: int | None = None
-    language: str | None = None
-    attached_pic: bool = False
-    profile: str = ""
-    pix_fmt: str = ""
-    codec_tag: str = ""
-    duration: float | None = None
-    rotation: int = 0  # merge fast path, display frame
-    sar: str = ""
-    color_transfer: str = ""
-
-
-@dataclass(frozen=True)
-class FileInfo:
-    path: Path
-    duration: float | None
-    size: int
-    format_name: str
-    bitrate: int | None
-    streams: list[StreamInfo]
-    start_time: float = 0.0
-
-    @property
-    def video(self) -> StreamInfo | None:
-        return next((s for s in self.streams if s.kind == "video" and not s.attached_pic), None)
-
-    @property
-    def audio(self) -> StreamInfo | None:
-        return next((s for s in self.streams if s.kind == "audio"), None)
-
-    @property
-    def has_video(self) -> bool:
-        return self.video is not None
-
-    @property
-    def width(self) -> int | None:
-        return self.video.width if self.video else None
-
-    @property
-    def height(self) -> int | None:
-        return self.video.height if self.video else None
-
-    @property
-    def sample_rate(self) -> int | None:
-        return self.audio.sample_rate if self.audio else None
-
-    @property
-    def bit_depth(self) -> int | None:
-        return self.audio.bit_depth if self.audio else None
-
-    @property
-    def codec(self) -> str:
-        s = self.video or self.audio
-        return s.codec if s else ""
-
-    @property
-    def is_lossy_audio(self) -> bool:
-        return bool(self.audio and self.audio.codec in {"mp3", "aac", "opus", "vorbis"})
+def _stream(index: int, kind: str, codec: str, **facts: Any) -> StreamInfo:
+    unknown = dict.fromkeys(("width", "height", "fps", "sample_rate", "channels", "bit_depth", "bitrate", "language"))
+    return StreamInfo(index, kind, codec, **(unknown | facts))
 
 
 def make_file_info(path: str | Path) -> FileInfo:
@@ -179,15 +74,15 @@ def make_file_info(path: str | Path) -> FileInfo:
     ext = p.suffix.lower()
     if ext in (".mp3", ".m4a", ".aac", ".opus", ".ogg"):
         codec = {".mp3": "mp3", ".m4a": "aac", ".aac": "aac", ".opus": "opus", ".ogg": "vorbis"}[ext]
-        streams = [StreamInfo(0, "audio", codec, sample_rate=44100, channels=2, bitrate=320000)]
+        streams = [_stream(0, "audio", codec, sample_rate=44100, channels=2, bitrate=320000)]
         return FileInfo(p, 245.3, 9_830_400, ext[1:], 320000, streams)
     if ext in (".flac", ".wav", ".aiff"):
         codec = {".flac": "flac", ".wav": "pcm_s24le", ".aiff": "pcm_s24be"}[ext]
-        streams = [StreamInfo(0, "audio", codec, sample_rate=96000, channels=2, bit_depth=24)]
+        streams = [_stream(0, "audio", codec, sample_rate=96000, channels=2, bit_depth=24)]
         return FileInfo(p, 312.0, 112_400_000, ext[1:], 4_600_000, streams)
     streams = [
-        StreamInfo(0, "video", "h264", width=3840, height=2160, fps=29.97),
-        StreamInfo(1, "audio", "aac", sample_rate=48000, channels=2, bitrate=192000),
+        _stream(0, "video", "h264", width=3840, height=2160, fps=29.97),
+        _stream(1, "audio", "aac", sample_rate=48000, channels=2, bitrate=192000),
     ]
     return FileInfo(p, 634.0, 1_288_490_188, "mov,mp4", 16_000_000, streams)
 
@@ -197,16 +92,13 @@ AUDIO_EXTS = {".mp3", ".m4a", ".flac", ".wav", ".opus", ".ogg", ".aac", ".wma", 
 
 def make_info(path: str | Path, *, duration: float = 10.0, video: tuple | None | str = "auto",
               audio: tuple | None | str = "auto", size: int = 25_000_000, **video_kw: Any) -> Any:
-    """A REAL ``converter.FileInfo`` with exactly the streams a merge test needs (the real
+    """A ``converter.FileInfo`` with exactly the streams a merge test needs (the real
     ``merger.plan_merge`` reads it).
 
     ``video=(codec, width, height, fps)``, ``None`` (no picture) or ``"auto"`` (H.264 1080p30 unless the
     extension is an audio one); ``audio=(codec, sample_rate, channels[, bit_depth])`` or ``None``;
     ``video_kw`` go to the video StreamInfo (``rotation``, ``pix_fmt``, ``color_transfer``...).
     """
-    from mat.core.converter import FileInfo as RealFileInfo
-    from mat.core.converter import StreamInfo as RealStreamInfo
-
     ext = Path(path).suffix.lower()
     if video == "auto":
         video = None if ext in AUDIO_EXTS else ("h264", 1920, 1080, 30.0)
@@ -216,21 +108,17 @@ def make_info(path: str | Path, *, duration: float = 10.0, video: tuple | None |
     streams: list[Any] = []
     if video is not None:
         codec, w, h, fps = video
-        streams.append(RealStreamInfo(len(streams), "video", codec, w, h, fps, None, None, None, None, None,
+        streams.append(StreamInfo(len(streams), "video", codec, w, h, fps, None, None, None, None, None,
                                       duration=duration, pix_fmt=video_kw.pop("pix_fmt", "yuv420p"),
                                       sar=video_kw.pop("sar", "1:1"), profile=video_kw.pop("profile", "High"),
                                       **video_kw))
     if audio is not None:
         codec, sr, ch, *rest = audio
-        streams.append(RealStreamInfo(len(streams), "audio", codec, None, None, None, sr, ch,
+        streams.append(StreamInfo(len(streams), "audio", codec, None, None, None, sr, ch,
                                       rest[0] if rest else None, None, None, duration=duration))
     fmt = {".webm": "matroska,webm", ".mkv": "matroska,webm", ".mp3": "mp3", ".flac": "flac",
            ".wav": "wav"}.get(Path(path).suffix.lower(), "mov,mp4,m4a,3gp,3g2,mj2")
-    return RealFileInfo(Path(path), duration, size, fmt, None, streams)
-
-
-class ConvertError(DownloadError):
-    pass
+    return FileInfo(Path(path), duration, size, fmt, None, streams)
 
 
 # ---------------------------------------------------------------------------- jobs & queues
@@ -282,7 +170,8 @@ class _FakeQueue(QObject):
     # ---- contract -------------------------------------------------------------------
     def add(self, options: Any, info: Any = None) -> str:
         job_id = uuid.uuid4().hex
-        job = FakeJob(job_id, options)
+        # like the real jobs: the link, or the name of the file, until there is something better
+        job = FakeJob(job_id, options, getattr(options, "url", "") or Path(getattr(options, "input_path", "")).name)
         self.job_map[job_id] = job
         self.added.append(options)
         self.added_info.append(info)
@@ -388,33 +277,6 @@ class FakeMergeQueue(_FakeQueue):
 
 
 # ---------------------------------------------------------------------------- hwaccel
-
-
-@dataclass(frozen=True)
-class HwCaps:
-    h264_nvenc: bool = False
-    hevc_nvenc: bool = False
-    av1_nvenc: bool = False
-    h264_qsv: bool = False
-    hevc_qsv: bool = False
-    av1_qsv: bool = False
-    h264_amf: bool = False
-    hevc_amf: bool = False
-    av1_amf: bool = False
-    ffmpeg_version: str = ""
-    detected_at: str = ""
-
-    def encoder_for(self, codec: str) -> str | None:
-        for vendor in ("nvenc", "qsv", "amf"):
-            if getattr(self, f"{codec}_{vendor}", False):
-                return f"{codec}_{vendor}"
-        return None
-
-    def any(self) -> bool:
-        return any(self.encoder_for(c) for c in ("h264", "hevc", "av1"))
-
-    def to_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
 
 
 # ---------------------------------------------------------------------------- updater
@@ -571,6 +433,10 @@ class FakeBackend(Backend):
         self.media: dict[str, MediaInfo] = {}
         self.probe_error: str | None = None
         self.probe_delay = probe_delay
+        self.scan_urls: set[str] = set()  # pages that need the second pass (also every media with picks)
+        self.scan_gate = threading.Event()  # clear() it to hold the probe while it "looks for videos"
+        self.scan_gate.set()
+        self.probe_cancelled: list[str] = []  # links whose probe was told to stop
         self.versions: dict[str, str | None] = {
             "yt-dlp": "2026.11.20", "ffmpeg": "N-129547-gf9808ae2ce-20261205", "ffprobe": "N-129547-gf9808ae2ce-20261205",
             "deno": "2.9.8",
@@ -586,9 +452,19 @@ class FakeBackend(Backend):
     def _build_modules(self) -> dict[str, Any]:
         backend = self
 
-        def probe(url: str, playlist: bool = False, cookies_file: str = "", timeout: float = 60.0) -> MediaInfo:
+        # same parameters as the real one: test_fakes.py
+        def probe(url: str, playlist: bool = False, cookies_file: str = "", timeout: float = PROBE_TIMEOUT,
+                  status_cb: Any = None, cancel: threading.Event | None = None,
+                  flat: bool = False) -> MediaInfo:  # noqa: ARG001
             if backend.probe_delay:
                 threading.Event().wait(backend.probe_delay)
+            if url in backend.scan_urls or getattr(backend.media.get(url), "picks", ()):
+                if status_cb is not None:
+                    status_cb("download.status.scanning")
+                backend.scan_gate.wait(10)
+            if cancel is not None and cancel.is_set():
+                backend.probe_cancelled.append(url)
+                raise MatError("error.cancelled")
             if backend.probe_error:
                 raise DownloadError(backend.probe_error, "ERROR: fake probe failure")
             return backend.media.get(url) or make_media_info(url)
