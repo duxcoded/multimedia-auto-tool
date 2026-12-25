@@ -5,6 +5,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
+> **Chọn đúng video:** nhiều trang chèn quảng cáo cạnh phim, nên dán liên kết vào có thể tải nhầm quảng cáo. Từ bản này, với trang lạ, ứng dụng tìm các video trong trang và trong khung phát, xếp phim chính lên đầu, ghi "Có thể là quảng cáo" ở video đáng ngờ, rồi để bạn chọn. Bản này cũng sửa lỗi nối nhạc `.aac`, lỗi lộ phần đã cắt khi chèn nhạc vào clip, và báo rõ khi chỉ tải được một phần.
+
+### Added
+
+- **Choose the right video**: on a page the app does not know, **Analyze** now looks for the videos in the page and in its embedded players, and lists them with picture, length, resolution and site. The most likely main video comes first and is selected; short clips and videos from advertising servers are marked "May be an ad". Choose up to 20 videos and download them together.
+- Videos of exactly the same length are told apart by a small part of their picture and sound. Episodes cut the same way, episodes with the same ad in the middle, and two dubs that share one picture now show as separate videos.
+- If you click **Download** without analyzing, the app picks the main video by the same rules. When it cannot tell, it downloads nothing and asks you to choose, instead of saving an ad. This also happens when:
+  - the only video left on the page is a short clip (under 3 minutes, or of unknown length) that plays in an embedded player or comes from another site, also after a redirect. A clip from the page's own site, a video of 3 minutes or more, or a link straight to a video file is downloaded as before;
+  - the page answers too slowly while the app reads it, and it has two or more items, such as a film and an ad, or a film and a song. A page with only songs, such as a podcast feed, is still downloaded in full;
+  - two or more videos have no known length, and no other video is clearly the main one.
+- With **Download whole playlist** on, every item is downloaded except videos marked "May be an ad". If such a clip is the only video, the app asks you to choose. When the page could not be read, the app downloads every item and says that some of them may be ads.
+- Videos with copy protection (DRM) and live broadcasts are listed with the reason why they cannot be downloaded. The app does not get around copy protection or paywalls.
+- While it reads a page, the app does not follow links of that page into your home or office network.
+- Downloads stop with a clear message when they use too much memory, instead of slowing down the whole computer.
+
+### Changed
+
+- A download that gets only some of its items is now shown as "Partly done", in its own color, with the numbers: "Downloaded 18 of 20 items". Before, it was shown as done.
+- A video with a missing piece is no longer kept as if it were complete.
+- Videos found on a page come without subtitles or an embedded thumbnail.
+
+### Fixed
+
+- **Join audio**, **Add music** and **Video + audio** now count the real length of `.aac` files and of `.mp3` files without a length in their header, instead of estimating it: joined songs no longer have silence between them or lose their end, and the length is checked after a join without re-encoding.
+- Adding music to a clip, or combining it with a new sound track, no longer brings back the part you had trimmed off its start. This happened when the result was saved as MKV; such clips are now saved as MOV or MP4.
+- Files that a page names the same, such as the episodes of a feed, are no longer counted as done when they overwrite each other: the download says how many were saved.
+- Two downloads of the same video into the same folder no longer write to the same file at the same time.
+- The error text next to **Analyze** is now red and easier to read.
+
+### Known limits
+
+- Players that a page builds with JavaScript are not found.
+- A few links that change at every visit cannot be recognized again when the server gives too little information about the video. The app then says that the video is gone.
+- In rare cases the app still cannot tell two videos of the same length apart: when it cannot read their content, or when a page has so many episodes of the same length that the app reaches its limit of reads. Then the list can show them as one video, and the download says that the video is no longer on the page.
+- A page that tries to can still get an ad past the rules that spot ads, for example with two short clips in one player, a clip that states a false length, a clip on a subdomain of the page's site, or a page that answers differently while the app analyzes it. In the last case the app says that the page could not be scanned. Check the file when you download straight from a site you do not know.
+- Not tried on a real PC yet: antivirus software that scans HTTPS, and VPNs that work through a virtual network adapter (TUN). Both worked in a simulation.
+
 ## [1.1.1] - 2026-12-23
 
 > Sửa lỗi trang **Ghép**: khi nối nhanh (không nén lại) các tệp từ máy hoặc phần mềm khác nhau, tệp ra có thể mất hình, sai độ dài mà ứng dụng vẫn báo xong. Từ bản này, ứng dụng nhận ra các tệp đó, nén lại cho đúng và nói rõ lý do. Nếu bạn đã nối tệp bằng bản 1.1.0, hãy xem lại kết quả; tệp gốc không bị ảnh hưởng.

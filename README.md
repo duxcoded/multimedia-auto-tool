@@ -2,7 +2,7 @@
 
 Tên cũ / formerly: **Multimedia Auto Tool**
 
-[![Version](https://img.shields.io/badge/version-1.1.1-2563eb)](https://github.com/duxcoded/multimedia-auto-tool/releases/latest)
+[![Version](https://img.shields.io/badge/version-1.2.0-2563eb)](https://github.com/duxcoded/multimedia-auto-tool/releases/latest)
 [![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4)](#cai-dat)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -25,6 +25,7 @@ Download là ứng dụng Windows giúp bạn tải video và nhạc từ YouTub
 ### Tính năng
 
 - **Tải từ hơn 1000 trang** nhờ [yt-dlp](https://github.com/yt-dlp/yt-dlp): YouTube, Facebook (video, Reel, Watch), TikTok, Instagram, Threads, X (Twitter), Vimeo, SoundCloud… (xem [Nền tảng hỗ trợ](#nen-tang-ho-tro)). Dán liên kết là ứng dụng cho biết liên kết thuộc nền tảng nào.
+- **Chọn đúng video**: với trang có quảng cáo chèn cạnh phim, ứng dụng liệt kê các video tìm thấy trong trang, xếp phim chính lên đầu và ghi "Có thể là quảng cáo" ở video đáng ngờ ([cách dùng](#chon-dung-video)).
 - **Video tới 4K** và **âm thanh chất lượng cao** (MP3 320 kbps, FLAC, WAV…).
 - Tải cả danh sách phát, tải phụ đề (vi, en), nhúng ảnh bìa, giới hạn tốc độ, dùng tệp cookie cho nội dung cần đăng nhập.
 - **Hàng đợi** tải và chuyển đổi chạy song song, có tiến độ, tốc độ, thời gian còn lại; nút Huỷ, Thử lại, Mở thư mục.
@@ -113,21 +114,21 @@ YouTube · Facebook · Instagram · Threads · TikTok · X (Twitter) · Reddit �
 
 #### Bản cài đặt (khuyên dùng)
 
-1. Mở [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) (Releases) và tải `Multimedia-Auto-Tool-Setup-1.1.1.exe`.
+1. Mở [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) (Releases) và tải `Multimedia-Auto-Tool-Setup-1.2.0.exe`.
 2. Chạy tệp vừa tải. **Không cần quyền quản trị (admin)**: ứng dụng được cài cho riêng tài khoản của bạn vào `%LOCALAPPDATA%\Programs\Multimedia Auto Tool`. Trình cài đặt có tiếng Việt và cho chọn tạo lối tắt ngoài màn hình Desktop.
 3. Nếu Windows hiện **"Windows protected your PC"** (Windows đã bảo vệ PC của bạn): bấm **More info** (Thông tin thêm) → **Run anyway** (Vẫn chạy).
 
 Trình cài đặt chép các thành phần xử lý thẳng vào `%LOCALAPPDATA%\MultimediaAutoTool\bin` (chỉ một bản trên máy) và không bao giờ ghi đè bản mới hơn mà bạn đã cập nhật trong ứng dụng.
 
-> **Vì sao có cảnh báo SmartScreen?** Bản 1.1.1 chưa được ký số (code signing), nên Windows chưa "nhận ra" nhà phát hành. Phần mềm diệt virus cũng có thể quét lâu hơn bình thường ở lần chạy đầu. Nếu muốn chắc tệp không bị sửa, so mã SHA-256 với tệp `.sha256` đi kèm trên trang phát hành:
+> **Vì sao có cảnh báo SmartScreen?** Bản 1.2.0 chưa được ký số (code signing), nên Windows chưa "nhận ra" nhà phát hành. Phần mềm diệt virus cũng có thể quét lâu hơn bình thường ở lần chạy đầu. Nếu muốn chắc tệp không bị sửa, so mã SHA-256 với tệp `.sha256` đi kèm trên trang phát hành:
 >
 > ```powershell
-> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.1.1.exe -Algorithm SHA256
+> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.2.0.exe -Algorithm SHA256
 > ```
 
 #### Bản portable (không cần cài)
 
-1. Tải `Multimedia-Auto-Tool-1.1.1-portable.zip` từ [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
+1. Tải `Multimedia-Auto-Tool-1.2.0-portable.zip` từ [trang phát hành](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
 2. Giải nén ra bất kỳ đâu, mở thư mục `Multimedia Auto Tool` và chạy `MultimediaAutoTool.exe`.
 
 Các thành phần xử lý nằm sẵn trong thư mục `engines\` cạnh tệp exe và được dùng tại chỗ. Lưu ý:
@@ -149,6 +150,17 @@ Các thành phần xử lý nằm sẵn trong thư mục `engines\` cạnh tệp
 5. Bấm **Tải xuống**. Theo dõi tiến độ trong **Hàng đợi**; xong thì bấm biểu tượng thư mục để mở tệp.
 
 Tệp được lưu mặc định vào `Videos\Multimedia Auto Tool`. Đổi bằng nút **Đổi...** cạnh ô **Lưu vào**, hoặc trong **Cài đặt**.
+
+<a id="chon-dung-video"></a>
+
+#### Chọn đúng video trên trang có quảng cáo
+
+1. Mở đúng trang của phim, sao chép liên kết trên thanh địa chỉ rồi dán vào ứng dụng.
+2. Bấm **Phân tích**. Với trang lạ, ứng dụng tìm video trong trang và trong khung phát; có thể mất tới một phút.
+3. Xem danh sách: ảnh, thời lượng, độ phân giải, máy chủ. Phim chính thường đứng đầu và được chọn sẵn. Video ngắn hoặc đến từ máy chủ quảng cáo có nhãn **Có thể là quảng cáo**; đây là phỏng đoán, bạn vẫn chọn được.
+4. Chọn tối đa 20 video rồi bấm nút tải.
+
+Ứng dụng không tải được video có khoá bản quyền (DRM), video cần trả phí, và phim mà trang chỉ hiện ra sau khi trình duyệt chạy mã của trang. Khi đó, nếu phim có trên YouTube, Vimeo… hãy dán liên kết gốc. Chỉ tải nội dung bạn có quyền tải.
 
 #### Tải âm thanh
 
@@ -291,12 +303,12 @@ Kết quả trong `dist\`: `Multimedia-Auto-Tool-Setup-<ver>.exe`, `Multimedia-A
 
 #### Phát hành
 
-1. Sửa `VERSION` (vd. `1.1.1`) và `RELEASE_DATE` (`YYYY-MM-DD`).
-2. Trong `CHANGELOG.md`, chuyển nội dung `## [Unreleased]` thành mục `## [1.1.1] - YYYY-MM-DD`. Quy trình phát hành lấy đúng mục này làm ghi chú; thiếu mục thì quy trình dừng.
+1. Sửa `VERSION` (vd. `1.2.0`) và `RELEASE_DATE` (`YYYY-MM-DD`).
+2. Trong `CHANGELOG.md`, chuyển nội dung `## [Unreleased]` thành mục `## [1.2.0] - YYYY-MM-DD`. Quy trình phát hành lấy đúng mục này làm ghi chú; thiếu mục thì quy trình dừng.
 3. Commit, gắn tag và đẩy tag:
    ```powershell
-   git tag v1.1.1
-   git push origin v1.1.1
+   git tag v1.2.0
+   git push origin v1.2.0
    ```
 4. GitHub Actions **Release** kiểm tra tag khớp `VERSION`, chạy kiểm thử, đóng gói và tạo bản phát hành kèm Setup, bản portable, `ffmpeg-source-<commit>.tar.gz` và các tệp `.sha256`.
 
@@ -361,6 +373,7 @@ Download is a Windows app that downloads video and music from YouTube, Facebook,
 ### Features
 
 - **Download from 1000+ sites** powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp): YouTube, Facebook (video, Reel, Watch), TikTok, Instagram, Threads, X (Twitter), Vimeo, SoundCloud… (see [Supported platforms](#supported-platforms)). Paste a link and the app tells you which platform it belongs to.
+- **Choose the right video**: on pages that put ads next to the film, the app lists the videos it finds, puts the main one first and marks the others "May be an ad" when they look like ads ([how to](#choose-video)).
 - **Video up to 4K** and **high-quality audio** (MP3 320 kbps, FLAC, WAV…).
 - Whole playlists, subtitles (vi, en), embedded thumbnails, speed limit, and a cookies file for content that requires signing in.
 - **Queues** for downloads and conversions run in parallel and show progress, speed and time left, with Cancel, Retry and Open folder.
@@ -449,21 +462,21 @@ YouTube · Facebook · Instagram · Threads · TikTok · X (Twitter) · Reddit �
 
 #### Installer (recommended)
 
-1. Open the [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) page and download `Multimedia-Auto-Tool-Setup-1.1.1.exe`.
+1. Open the [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest) page and download `Multimedia-Auto-Tool-Setup-1.2.0.exe`.
 2. Run it. **No admin rights needed**: the app installs for your account only, into `%LOCALAPPDATA%\Programs\Multimedia Auto Tool`. The installer is available in English and Vietnamese and can add a Desktop shortcut.
 3. If Windows shows **"Windows protected your PC"**, click **More info** → **Run anyway**.
 
 The installer copies the engines straight into `%LOCALAPPDATA%\MultimediaAutoTool\bin` (a single copy on the machine) and never overwrites a newer engine you already updated from inside the app.
 
-> **Why the SmartScreen warning?** Version 1.1.1 is not code-signed yet, so Windows does not recognize the publisher. Antivirus software may also take longer than usual to scan it on first run. To make sure the file was not tampered with, compare its SHA-256 with the `.sha256` file on the Releases page:
+> **Why the SmartScreen warning?** Version 1.2.0 is not code-signed yet, so Windows does not recognize the publisher. Antivirus software may also take longer than usual to scan it on first run. To make sure the file was not tampered with, compare its SHA-256 with the `.sha256` file on the Releases page:
 >
 > ```powershell
-> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.1.1.exe -Algorithm SHA256
+> Get-FileHash .\Multimedia-Auto-Tool-Setup-1.2.0.exe -Algorithm SHA256
 > ```
 
 #### Portable version (no install)
 
-1. Download `Multimedia-Auto-Tool-1.1.1-portable.zip` from [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
+1. Download `Multimedia-Auto-Tool-1.2.0-portable.zip` from [Releases](https://github.com/duxcoded/multimedia-auto-tool/releases/latest).
 2. Extract it anywhere, open the `Multimedia Auto Tool` folder and run `MultimediaAutoTool.exe`.
 
 The engines ship in the `engines\` folder next to the exe and are used in place. Note:
@@ -485,6 +498,17 @@ The engines ship in the `engines\` folder next to the exe and are used in place.
 5. Click **Download**. Follow the progress in the **Queue**; when it is done, click the folder icon to open the file.
 
 Files are saved to `Videos\Multimedia Auto Tool` by default. Change this with **Change...** next to **Save to**, or in **Settings**.
+
+<a id="choose-video"></a>
+
+#### Choose the right video on a page with ads
+
+1. Open the page of the film itself, copy the link from the address bar and paste it into the app.
+2. Click **Analyze**. On a page the app does not know, it looks for videos in the page and in its embedded players; this can take up to a minute.
+3. Check the list: picture, length, resolution, site. The main video usually comes first and is already selected. Short videos and videos from advertising servers are marked **May be an ad**; this is a guess, and you can still choose them.
+4. Choose up to 20 videos, then click the download button.
+
+The app cannot download videos with copy protection (DRM), videos you have to pay for, or films that a page only shows after the browser has run its scripts. If the film is also on YouTube, Vimeo…, paste that link instead. Only download content you have the right to download.
 
 #### Download audio
 
@@ -627,12 +651,12 @@ Output in `dist\`: `Multimedia-Auto-Tool-Setup-<ver>.exe` and `Multimedia-Auto-T
 
 #### Release
 
-1. Update `VERSION` (e.g. `1.1.1`) and `RELEASE_DATE` (`YYYY-MM-DD`).
-2. In `CHANGELOG.md`, turn the `## [Unreleased]` content into a `## [1.1.1] - YYYY-MM-DD` section. The workflow uses exactly this section as the release notes and fails if it is missing.
+1. Update `VERSION` (e.g. `1.2.0`) and `RELEASE_DATE` (`YYYY-MM-DD`).
+2. In `CHANGELOG.md`, turn the `## [Unreleased]` content into a `## [1.2.0] - YYYY-MM-DD` section. The workflow uses exactly this section as the release notes and fails if it is missing.
 3. Commit, tag and push the tag:
    ```powershell
-   git tag v1.1.1
-   git push origin v1.1.1
+   git tag v1.2.0
+   git push origin v1.2.0
    ```
 4. The **Release** GitHub Actions workflow checks that the tag matches `VERSION`, runs the tests, builds, and creates the Release with the installer, the portable zip, `ffmpeg-source-<commit>.tar.gz` and the `.sha256` files.
 
