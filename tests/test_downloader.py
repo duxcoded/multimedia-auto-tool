@@ -1582,7 +1582,8 @@ def test_probe_job_memory_limit(what: str, monkeypatch: pytest.MonkeyPatch) -> N
     finally:
         server.shutdown()
         server.server_close()
-    assert e.value.key == errors.GENERIC and len(peaks) == 1 and 200 < peaks[0] < 260  # one try
+    assert e.value.key in (errors.GENERIC, errors.OUT_OF_MEMORY), e.value.key  # yt-dlp dies without a word, or says MemoryError
+    assert len(peaks) == 1 and 200 < peaks[0] < 260, peaks  # one try, stopped at the limit
 
 
 def test_only_ytdlp_has_a_memory_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
